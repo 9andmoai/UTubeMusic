@@ -127,7 +127,6 @@ struct BatchSaveSheet: View {
                     Text(title).font(.title2.bold())
                     Text("\(songs.count)曲を「\(title)」プレイリストに保存します。") .font(.subheadline)
                     Toggle("全曲をオフライン用にもダウンロード", isOn: $download).tint(Palette.accent)
-                    QueueActions(song: song)
                     Toggle(isOn: $favorite) { Label("全曲をお気に入りにも追加", systemImage: "heart") }.tint(Palette.accent)
                     Text("お気に入りに入れず、プレイリストだけにまとめることもできます。")
                         .font(.caption).foregroundStyle(Palette.secondary)
