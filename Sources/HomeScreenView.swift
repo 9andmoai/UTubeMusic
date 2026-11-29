@@ -58,19 +58,13 @@ struct HomeScreenView: View {
                         .background(LinearGradient(colors: [Palette.accent.opacity(0.18), Palette.surface], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18))
                 }
                 if !library.songs.isEmpty {
-                    SectionTitle(title: "最近保存した曲", caption: "ライブラリに追加した順")
+                    SectionTitle(title: "最近保存した曲")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 16) {
                             ForEach(Array(library.songs.prefix(10))) { song in
                                 Button { player.start(library.songs, at: song) } label: {
                                     VStack(alignment: .leading, spacing: 9) {
                                         SongArtwork(song: song, size: 146, radius: 12)
-                                            .overlay(alignment: .bottomTrailing) {
-                                                if library.isAvailable(song) {
-                                                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(.white, .green)
-                                                        .background(.black, in: Circle()).padding(6).accessibilityLabel("ダウンロード済み")
-                                                }
-                                            }
                                         Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                                         Text(song.artist).font(.caption).foregroundStyle(Palette.secondary).lineLimit(1)
                                     }.frame(width: 146, alignment: .leading).foregroundStyle(Palette.text)
