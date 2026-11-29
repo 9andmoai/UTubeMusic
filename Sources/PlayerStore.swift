@@ -115,6 +115,7 @@ final class PlayerStore: ObservableObject {
                 guard let self else { return }
                 if time.seconds.isFinite { self.elapsed = max(0, time.seconds) }
                 self.playing = self.player.rate > 0
+                self.checkpoint()
                 self.updateNowPlaying()
             }
         }
@@ -168,6 +169,7 @@ final class PlayerStore: ObservableObject {
             return
         }
         catalogSongs = source != .library ? Dictionary(available.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
+        queueSources = Dictionary(uniqueKeysWithValues: Set(available.map(\.id)).map { ($0, source) })
         playbackSource = source
         error = nil
         queue.start(available.map(\.id), at: song.id, shuffle: shuffle)
@@ -270,8 +272,38 @@ final class PlayerStore: ObservableObject {
     }
     func toggleShuffle() { queue.toggleShuffle() }
     func toggleRepeat() { queue.repeatMode = queue.repeatMode.next }
-    func enqueue(_ song: Song) {
-        if current == nil { start([song], at: song) } else { queue.append(song.id) }
+    private var queueSources: [String: PlaybackSource] = [:]
+    struct ContinueEpisode: Codable {
+        let song: Song
+        let show: String
+    }
+    @Published private(set) var continuedEpisode = UserDefaults.standard.data(forKey: "continuedEpisode")
+        .flatMap { try? JSONDecoder().decode(ContinueEpisode.self, from: $0) }
+
+    func episodePosition(_ id: String) -> Double {
+        UserDefaults.standard.double(forKey: "episode.position." + id)
+    }
+    private func checkpoint() {
+        guard case let .podcast(show) = playbackSource, let current, playing,
+              !needsStartPosition, !seekingStart, elapsed.isFinite, elapsed >= 1,
+              abs(episodePosition(current.id) - elapsed) >= 3 else { return }
+        UserDefaults.standard.removeObject(forKey: "episode.finished." + current.id)
+        UserDefaults.standard.set(elapsed, forKey: "episode.position." + current.id)
+        if continuedEpisode?.song.id != current.id {
+            let entry = ContinueEpisode(song: current, show: show)
+            continuedEpisode = entry
+            UserDefaults.standard.set(try? JSONEncoder().encode(entry), forKey: "continuedEpisode")
+        }
+    }
+    func enqueue(_ song: Song, next: Bool = false) {
+        var playable = library.song(song.id) ?? song
+        if !library.isAvailable(playable) && playable.hasYouTubeSource { playable.onlineOnly = true }
+        guard library.isPlayable(playable) else { return }
+        let source: PlaybackSource = library.song(song.id) == nil ? .search : .library
+        if current == nil { start([playable], at: playable, source: source); return }
+        catalogSongs[song.id] = playable
+        if queueSources[song.id] == nil { queueSources[song.id] = source }
+        queue.schedule(song.id, next: next)
     }
     func remove(_ id: String) {
         let wasCurrent = current?.id == id
@@ -321,7 +353,8 @@ final class PlayerStore: ObservableObject {
         alternateAudioID = nil; alternateIntroOffset = nil
         resolvingOnline = false
         introTask?.cancel(); preparingIntro = false; playAfterIntro = false
-        resetStartPreparation(); resumePosition = resumeAt; needsStartPosition = true
+        playbackSource = queueSources[song.id] ?? playbackSource
+        resetStartPreparation(); resumePosition = resumeAt ?? (playbackSource.isPodcast ? episodePosition(song.id) : nil); needsStartPosition = true
         streamGeneration = UUID(); streamTask?.cancel()
         volumeTask?.cancel(); preparingVolume = false; playAfterVolume = false
         normalizedVolume = 1; player.volume = 1
@@ -395,6 +428,7 @@ final class PlayerStore: ObservableObject {
                 if measured, let name = song.fileName { try? self.library.cacheLoudness(song.id, fileName: name, lufs: lufs) }
                 self.preparingVolume = false
                 if self.playAfterVolume { self.play() }
+                self.checkpoint()
                 self.updateNowPlaying()
             }
         } else {
@@ -502,6 +536,14 @@ final class PlayerStore: ObservableObject {
     }
     private func finishPlayback(_ item: AVPlayerItem) {
         guard item === player.currentItem, finishedItem !== item, wantsPlayback, preview.song == nil else { return }
+        if playbackSource.isPodcast, let current {
+            UserDefaults.standard.set(true, forKey: "episode.finished." + current.id)
+            UserDefaults.standard.removeObject(forKey: "episode.position." + current.id)
+            if continuedEpisode?.song.id == current.id {
+                continuedEpisode = nil
+                UserDefaults.standard.removeObject(forKey: "continuedEpisode")
+            }
+        }
         finishedItem = item; next(automatically: true)
     }
     private func startPlaybackWatch() {

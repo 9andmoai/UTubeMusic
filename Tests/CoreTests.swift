@@ -46,6 +46,15 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(q.advance(automatically: true), "a")
         q.append("a"); XCTAssertEqual(q.order, ["a"])
     }
+    func testScheduleMovesExistingTracksAndRetainsCurrent() {
+        var q = PlaybackQueue()
+        q.start(["a", "b", "c"], at: "b")
+        q.schedule("a", next: true)
+        q.schedule("d", next: false)
+        q.schedule("c", next: false)
+        XCTAssertEqual(q.current, "b")
+        XCTAssertEqual(q.upcoming, ["a", "d", "c"])
+    }
     func testRangeValidation() {
         XCTAssertEqual(AudioTransfer.parseRange("bytes 0-99/100")?.total, 100)
         XCTAssertEqual(AudioTransfer.parseRange("bytes 100-199/200")?.start, 100)

@@ -41,12 +41,19 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
                 let position = self.player.currentTime().seconds
                 if position.isFinite { self.elapsed = position }
                 self.playing = self.player.rate > 0
+                if self.playing, let episode = self.current, position.isFinite, position >= 1 {
+                    let key = "episode.position." + episode.id
+                    if abs(position - UserDefaults.standard.double(forKey: key)) >= 3 {
+                        UserDefaults.standard.set(position, forKey: key)
+                    }
+                }
             }
         }
         finished = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             let item = note.object as? AVPlayerItem
             Task { @MainActor in
                 guard let self, item === self.player.currentItem else { return }
+                if let episode = self.current { UserDefaults.standard.removeObject(forKey: "episode.position." + episode.id) }
                 self.next()
             }
         }
@@ -80,6 +87,10 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
         player.pause()
         current = episode; elapsed = 0; playing = false
         player.replaceCurrentItem(with: AVPlayerItem(url: audio(episode)))
+        let position = UserDefaults.standard.double(forKey: "episode.position." + episode.id)
+        if position > 0 && position < episode.duration {
+            player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+        }
         resume()
     }
 
@@ -125,6 +136,7 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
             generation = UUID(); player.pause(); player.replaceCurrentItem(with: nil)
             current = nil; playing = false; elapsed = 0
         }
+        UserDefaults.standard.removeObject(forKey: "episode.position." + episode.id)
         queue.removeAll { $0.id == episode.id }
         let info = Self.folder.appendingPathComponent(episode.id + ".json")
         do {

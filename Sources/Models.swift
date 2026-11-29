@@ -105,6 +105,14 @@ struct PlaybackQueue {
         order.removeAll { $0 == id }
         index = min(max(0, index - before), max(0, order.count - 1))
     }
+    mutating func schedule(_ id: String, next: Bool) {
+        guard let active = current, active != id else { return }
+        remove(id)
+        order.insert(id, at: next ? index + 1 : order.count)
+        let originalIndex = original.firstIndex(of: active) ?? index
+        original.insert(id, at: next ? originalIndex + 1 : original.count)
+    }
+
     mutating func append(_ id: String) {
         guard !original.contains(id) else { return }
         original.append(id); order.append(id)

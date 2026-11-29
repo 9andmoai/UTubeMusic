@@ -1,6 +1,18 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct QueueActions: View {
+    let song: Song
+    @EnvironmentObject private var player: PlayerStore
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        Group {
+            Button { player.enqueue(song, next: true); dismiss() } label: { Label("次に再生", systemImage: "text.insert") }
+            Button { player.enqueue(song); dismiss() } label: { Label("最後に追加", systemImage: "text.append") }
+        }.disabled(player.current?.id == song.id)
+    }
+}
+
 struct SaveSongSheet: View {
     let song: Song
     @EnvironmentObject private var library: LibraryStore
@@ -32,6 +44,7 @@ struct SaveSongSheet: View {
                         Text("下で、お気に入りやプレイリストへの追加も選べます。")
                             .font(.caption).foregroundStyle(Palette.secondary)
                     }
+                    QueueActions(song: song)
                     Toggle(isOn: $favorite) {
                         Label("お気に入りに追加", systemImage: favorite ? "heart.fill" : "heart")
                     }.tint(Palette.accent).padding(16).background(Palette.surface, in: RoundedRectangle(cornerRadius: 15))
@@ -114,6 +127,7 @@ struct BatchSaveSheet: View {
                     Text(title).font(.title2.bold())
                     Text("\(songs.count)曲を「\(title)」プレイリストに保存します。") .font(.subheadline)
                     Toggle("全曲をオフライン用にもダウンロード", isOn: $download).tint(Palette.accent)
+                    QueueActions(song: song)
                     Toggle(isOn: $favorite) { Label("全曲をお気に入りにも追加", systemImage: "heart") }.tint(Palette.accent)
                     Text("お気に入りに入れず、プレイリストだけにまとめることもできます。")
                         .font(.caption).foregroundStyle(Palette.secondary)
@@ -169,7 +183,7 @@ struct SongActionsSheet: View {
                     dismiss()
                 } label: { Label("再生", systemImage: "play.fill") }
                     .disabled(playFromContext == nil && !library.isPlayable(song))
-                Button { player.enqueue(song); dismiss() } label: { Label("再生キューに追加", systemImage: "text.line.first.and.arrowtriangle.forward") }.disabled(!library.isPlayable(song))
+                QueueActions(song: song)
                 Button { editIntro = true } label: {
                     Label("冒頭の無音をスキップ", systemImage: "forward.frame")
                 }
@@ -313,7 +327,7 @@ struct SettingsView: View {
                         .font(.subheadline).foregroundStyle(Palette.secondary)
                 }
                 Section {
-                    LabeledContent("バージョン", value: "0.4.4 開発版")
+                    LabeledContent("バージョン", value: "0.4.5 開発版")
                     Text("個人用の音楽ライブラリ。曲の取得はYouTubeの仕様や制限により失敗する場合があります。")
                         .font(.caption).foregroundStyle(Palette.secondary)
                     Text("Python / yt-dlp / yt-dlp-ejs / certifi / yt-dlp-apple-webkit-jsi / ytmusicapi / requests を使用。ライセンスはアプリ内の同梱ファイル ThirdPartyNotices を参照。")

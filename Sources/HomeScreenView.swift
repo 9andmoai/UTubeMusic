@@ -40,10 +40,16 @@ struct HomeScreenView: View {
                         }.buttonStyle(.plain)
                     }
                 }
+                if let episode = player.continuedEpisode {
+                    SectionTitle(title: "続きから", caption: episode.show)
+                    SongRow(song: episode.song, subtitle: Song.clock(player.episodePosition(episode.song.id)) + " まで再生", trailing: "play.fill") {
+                        player.start([episode.song], at: episode.song, source: .podcast(episode.show))
+                    } more: { player.start([episode.song], at: episode.song, source: .podcast(episode.show)) }
+                }
                 if library.songs.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("好きな曲と、出会う場所。").font(.title2.bold())
-                        Text("曲名で探しても、アルバムをまるごとでも。\n保存した音楽はオフラインで聴けます。")
+                        Text("曲名で探しても、アルバムをまるごとでも。\nダウンロードした音楽はオフラインで聴けます。")
                             .font(.subheadline).foregroundStyle(Palette.secondary).lineSpacing(3)
                         Button { openSearch("") } label: {
                             Label("曲・アルバムを探す", systemImage: "magnifyingglass").font(.subheadline.bold()).padding(.vertical, 12)
@@ -52,13 +58,19 @@ struct HomeScreenView: View {
                         .background(LinearGradient(colors: [Palette.accent.opacity(0.18), Palette.surface], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18))
                 }
                 if !library.songs.isEmpty {
-                    SectionTitle(title: "最近保存した曲", caption: "いつでも、オフラインで")
+                    SectionTitle(title: "最近保存した曲", caption: "ライブラリに追加した順")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 16) {
                             ForEach(Array(library.songs.prefix(10))) { song in
                                 Button { player.start(library.songs, at: song) } label: {
                                     VStack(alignment: .leading, spacing: 9) {
                                         SongArtwork(song: song, size: 146, radius: 12)
+                                            .overlay(alignment: .bottomTrailing) {
+                                                if library.isAvailable(song) {
+                                                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(.white, .green)
+                                                        .background(.black, in: Circle()).padding(6).accessibilityLabel("ダウンロード済み")
+                                                }
+                                            }
                                         Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                                         Text(song.artist).font(.caption).foregroundStyle(Palette.secondary).lineLimit(1)
                                     }.frame(width: 146, alignment: .leading).foregroundStyle(Palette.text)

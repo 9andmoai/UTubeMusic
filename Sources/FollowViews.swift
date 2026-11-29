@@ -192,7 +192,7 @@ struct FollowDetailView: View {
                     }.pickerStyle(.segmented)
                     PrimaryButton(title: "上から連続再生", symbol: "play.fill") { play(first) }
                     ForEach(tracks) { episode in
-                        SongRow(song: episode, subtitle: episode.timeLabel, trailing: "applewatch",
+                        SongRow(song: episode, subtitle: UserDefaults.standard.bool(forKey: "episode.finished." + episode.id) ? "再生済み" : (player.episodePosition(episode.id) > 0 ? "続きから · " + Song.clock(player.episodePosition(episode.id)) : episode.timeLabel), trailing: "applewatch",
                                 trailingLabel: "Apple Watchに送る", actionLabel: "\(episode.title)を再生") {
                             play(episode)
                         } more: { watchEpisode = episode }
