@@ -33,11 +33,15 @@ struct WatchDownload: Codable, Identifiable {
     var resumeKey: String { "episode.position." + sourceID }
 
     var isValid: Bool {
+        return Self.isValidSourceID(sourceID, as: category) && UUID(uuidString: file) != nil &&
+            Self.audioExtensions.contains(audioExtension) && duration.isFinite && duration > 0
+    }
+
+    static func isValidSourceID(_ sourceID: String, as category: WatchMediaKind) -> Bool {
         let youtube = sourceID.range(of: #"\A[A-Za-z0-9_-]{11}\z"#, options: .regularExpression) != nil
         let imported = category == .music && sourceID.hasPrefix("local-") &&
             UUID(uuidString: String(sourceID.dropFirst(6))) != nil
-        return (youtube || imported) && UUID(uuidString: file) != nil &&
-            Self.audioExtensions.contains(audioExtension) && duration.isFinite && duration > 0
+        return youtube || imported
     }
 
     init?(metadata: [String: Any], file: UUID) {
@@ -68,5 +72,30 @@ struct WatchDownload: Codable, Identifiable {
 
     static func transferID(_ metadata: [String: Any]?) -> String? {
         metadata?["id"] as? String
+    }
+}
+
+struct WatchPlaylist: Codable, Identifiable {
+    static let favoritesID = "favorites"
+    static let transferType = "playlist"
+    static let playlistSupportKey = "playlistDownloads"
+    static let musicIDsKey = "downloadedMusicIDs"
+
+    let id: String
+    let name: String
+    let songIDs: [String]
+    let updatedAt: Date
+
+    var isValid: Bool {
+        (id == Self.favoritesID || UUID(uuidString: id) != nil) &&
+            !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !songIDs.isEmpty && Set(songIDs).count == songIDs.count &&
+            songIDs.allSatisfy { WatchDownload.isValidSourceID($0, as: .music) }
+    }
+
+    func availableSongs(in downloads: [WatchDownload]) -> [WatchDownload] {
+        let music = Dictionary(downloads.lazy.filter { $0.category == .music }.map { ($0.sourceID, $0) },
+                               uniquingKeysWith: { first, _ in first })
+        return songIDs.compactMap { music[$0] }
     }
 }

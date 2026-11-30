@@ -33,4 +33,26 @@ final class WatchDownloadTests: XCTestCase {
         invalid["fileExtension"] = "../../mp3"
         XCTAssertNil(WatchDownload(metadata: invalid, file: UUID()))
     }
+
+    func testPlaylistPreservesOrderAndSkipsMissingTracksAndPodcasts() throws {
+        func download(_ id: String, kind: WatchMediaKind) throws -> WatchDownload {
+            try XCTUnwrap(WatchDownload(metadata: [
+                "id": kind.storageID(for: id), "title": id, "publisher": "Artist",
+                "duration": 30.0, "kind": kind.rawValue
+            ], file: UUID()))
+        }
+
+        let ids = ["abcdefghijk", "12345678901", "12121212121", "98765432100"]
+        let playlist = WatchPlaylist(id: UUID().uuidString, name: "Playlist", songIDs: ids, updatedAt: Date())
+        let stored = try JSONDecoder().decode(WatchPlaylist.self, from: JSONEncoder().encode(playlist))
+        let downloads = try [
+            download(ids[3], kind: .music),
+            download(ids[0], kind: .music),
+            download(ids[1], kind: .podcast)
+        ]
+        XCTAssertTrue(stored.isValid)
+        XCTAssertEqual(stored.availableSongs(in: downloads).map(\.sourceID), [ids[0], ids[3]])
+        let invalid = WatchPlaylist(id: "../other", name: "Playlist", songIDs: [ids[0]], updatedAt: Date())
+        XCTAssertFalse(invalid.isValid)
+    }
 }

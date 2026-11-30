@@ -5,6 +5,7 @@ import WatchConnectivity
 @MainActor
 private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
     @Published private(set) var downloads: [WatchDownload] = []
+    @Published private(set) var playlists: [WatchPlaylist] = []
     @Published private(set) var current: WatchDownload?
     @Published private(set) var playing = false
     @Published private(set) var elapsed = 0.0
@@ -14,6 +15,11 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
     private var finished: NSObjectProtocol?
     private var queue: [WatchDownload] = []
     private var generation = UUID()
+    private var inventoryUpdate: Task<Void, Never>?
+
+    nonisolated private static var playlistFolder: URL {
+        folder.appendingPathComponent("Playlists", isDirectory: true)
+    }
 
     nonisolated private static var folder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -23,6 +29,13 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
     override init() {
         super.init()
         reload()
+        let playlistFiles = (try? FileManager.default.contentsOfDirectory(at: Self.playlistFolder, includingPropertiesForKeys: nil)) ?? []
+        playlists = playlistFiles.filter { $0.pathExtension == "json" }.compactMap {
+            guard let data = try? Data(contentsOf: $0),
+                  let playlist = try? JSONDecoder().decode(WatchPlaylist.self, from: data),
+                  playlist.isValid, $0.deletingPathExtension().lastPathComponent == playlist.id else { return nil }
+            return playlist
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if WCSession.isSupported() {
             WCSession.default.delegate = self
             WCSession.default.activate()
@@ -76,6 +89,20 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
     func start(_ item: WatchDownload) {
         queue = downloads.filter { $0.category == item.category }
         load(item)
+    }
+
+    func start(_ playlist: WatchPlaylist, shuffle: Bool) {
+        let songs = playlist.availableSongs(in: downloads)
+        guard !songs.isEmpty else { return }
+        queue = shuffle ? songs.shuffled() : songs
+        load(queue[0])
+    }
+
+    func deletePlaylist(_ playlist: WatchPlaylist) {
+        do {
+            try FileManager.default.removeItem(at: Self.playlistFolder.appendingPathComponent(playlist.id + ".json"))
+            playlists.removeAll { $0.id == playlist.id }
+        } catch { self.error = error.localizedDescription }
     }
 
     private func load(_ item: WatchDownload) {
@@ -160,13 +187,58 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
             if item.category == .podcast { UserDefaults.standard.removeObject(forKey: item.resumeKey) }
             queue.removeAll { $0.id == item.id }
             try? FileManager.default.removeItem(at: Self.audio(item))
-            reload()
+            downloads.removeAll { $0.id == item.id }
+            publishInventory()
         } catch { self.error = error.localizedDescription }
     }
 
-    nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) { }
+    private func publishInventory() {
+        inventoryUpdate?.cancel()
+        inventoryUpdate = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, WCSession.default.activationState == .activated else { return }
+            let songIDs = downloads.filter { $0.category == .music }.map(\.sourceID)
+            do {
+                try WCSession.default.updateApplicationContext([
+                    WatchPlaylist.playlistSupportKey: true, WatchPlaylist.musicIDsKey: songIDs
+                ])
+            } catch {
+                // Keep playlist transfers available if a large library cannot send its inventory.
+                try? WCSession.default.updateApplicationContext([WatchPlaylist.playlistSupportKey: true])
+            }
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        if activationState == .activated { Task { @MainActor in publishInventory() } }
+    }
+
+    nonisolated private func receivePlaylist(_ file: WCSessionFile) {
+        do {
+            let data = try Data(contentsOf: file.fileURL)
+            let playlist = try JSONDecoder().decode(WatchPlaylist.self, from: data)
+            guard playlist.isValid, file.metadata?["playlistID"] as? String == playlist.id else { return }
+            try FileManager.default.createDirectory(at: Self.playlistFolder, withIntermediateDirectories: true)
+            let destination = Self.playlistFolder.appendingPathComponent(playlist.id + ".json")
+            if let previous = try? Data(contentsOf: destination),
+               let saved = try? JSONDecoder().decode(WatchPlaylist.self, from: previous),
+               saved.updatedAt > playlist.updatedAt { return }
+            try data.write(to: destination, options: .atomic)
+            Task { @MainActor in
+                playlists.removeAll { $0.id == playlist.id }
+                playlists.append(playlist)
+                playlists.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            }
+        } catch {
+            Task { @MainActor in self.error = "プレイリストを保存できませんでした。" }
+        }
+    }
 
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        if file.metadata?["type"] as? String == WatchPlaylist.transferType {
+            receivePlaylist(file)
+            return
+        }
         guard let metadata = file.metadata, let item = WatchDownload(metadata: metadata, file: UUID()) else { return }
         let info = Self.folder.appendingPathComponent(item.id + ".json")
         let audio = Self.audio(item)
@@ -177,7 +249,11 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
                saved.isValid, FileManager.default.fileExists(atPath: Self.audio(saved).path) { return }
             try FileManager.default.moveItem(at: file.fileURL, to: audio)
             try JSONEncoder().encode(item).write(to: info, options: .atomic)
-            Task { @MainActor in reload() }
+            Task { @MainActor in
+                downloads.removeAll { $0.id == item.id }
+                downloads.insert(item, at: 0)
+                if item.category == .music { publishInventory() }
+            }
         } catch {
             try? FileManager.default.removeItem(at: audio)
             Task { @MainActor in self.error = "Watchに音声を保存できませんでした。" }
@@ -197,7 +273,21 @@ struct UTubeMusicWatchApp: App {
                     if store.current != nil {
                         NavigationLink { player } label: { Label("再生中", systemImage: "waveform") }
                     }
-                    if store.downloads.isEmpty {
+                    if !store.playlists.isEmpty {
+                        Section("プレイリスト") {
+                            ForEach(store.playlists) { playlist in
+                                NavigationLink {
+                                    playlistDetail(playlist.id)
+                                } label: {
+                                    Label(playlist.name, systemImage: "music.note.list")
+                                }
+                                .swipeActions {
+                                    Button("リストを削除", role: .destructive) { store.deletePlaylist(playlist) }
+                                }
+                            }
+                        }
+                    }
+                    if store.downloads.isEmpty && store.playlists.isEmpty {
                         Text("iPhoneで曲やエピソードの「…」からApple Watchにダウンロードできます。").font(.footnote)
                     }
                     ForEach(WatchMediaKind.allCases, id: \.self) { kind in
@@ -221,6 +311,25 @@ struct UTubeMusicWatchApp: App {
                     if let error = store.error { Text(error).font(.footnote) }
                 }.navigationTitle("ダウンロード")
             }
+        }
+    }
+
+    @ViewBuilder private func playlistDetail(_ id: String) -> some View {
+        if let playlist = store.playlists.first(where: { $0.id == id }) {
+            let available = playlist.availableSongs(in: store.downloads)
+            List {
+                Text("保存済み \(available.count) / \(playlist.songIDs.count)曲")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button { store.start(playlist, shuffle: false) } label: {
+                    Label("順番に再生", systemImage: "play.fill")
+                }.disabled(available.isEmpty)
+                Button { store.start(playlist, shuffle: true) } label: {
+                    Label("シャッフル再生", systemImage: "shuffle")
+                }.disabled(available.isEmpty)
+                if store.current != nil {
+                    NavigationLink { player } label: { Label("再生中", systemImage: "waveform") }
+                }
+            }.navigationTitle(playlist.name)
         }
     }
 

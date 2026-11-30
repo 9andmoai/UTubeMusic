@@ -253,6 +253,9 @@ struct CollectionView: View {
                     IconButton(symbol: "shuffle", label: "シャッフル再生", color: Palette.accent) { if let song = songs.randomElement() { player.start(songs, at: song, shuffle: true) } }
                 }.disabled(songs.isEmpty)
                 CollectionDownloadButton(songs: songs)
+                if favorites {
+                    WatchPlaylistDownloadButton(id: WatchPlaylist.favoritesID, name: "お気に入りの曲", songs: songs)
+                }
                 AddSongsLink(destination: favorites ? .favorites : .library)
                 if songs.isEmpty { EmptyPanel(symbol: "heart", title: "好きな曲にハートを。", detail: "「曲を追加」から新しい曲を探せます。") }
                 ForEach(songs) { song in SongRow(song: song) { player.start(songs, at: song) } more: { selected = song } }
@@ -288,6 +291,7 @@ struct PlaylistDetailView: View {
                         IconButton(symbol: "shuffle", label: "シャッフル再生", color: Palette.accent) { if let song = songs.randomElement() { player.start(songs, at: song, shuffle: true) } }
                     }.disabled(songs.isEmpty)
                     CollectionDownloadButton(songs: songs)
+                    WatchPlaylistDownloadButton(id: playlist.id.uuidString, name: playlist.name, songs: songs)
                     AddSongsLink(destination: .playlist(playlistID))
                 }.listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 20, trailing: 20)).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 if songs.isEmpty {
@@ -378,5 +382,25 @@ private struct CollectionDownloadButton: View {
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
+    }
+}
+
+
+private struct WatchPlaylistDownloadButton: View {
+    let id: String
+    let name: String
+    let songs: [Song]
+    @State private var showDownload = false
+
+    var body: some View {
+        if !songs.isEmpty {
+            Button { showDownload = true } label: {
+                Label(WatchDownloadSheet.title, systemImage: "applewatch")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .sheet(isPresented: $showDownload) { WatchPlaylistDownloadSheet(id: id, name: name, songs: songs) }
+        }
     }
 }
