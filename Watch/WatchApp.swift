@@ -102,6 +102,7 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
         do {
             try FileManager.default.removeItem(at: Self.playlistFolder.appendingPathComponent(playlist.id + ".json"))
             playlists.removeAll { $0.id == playlist.id }
+            publishInventory()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -200,11 +201,14 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
             let songIDs = downloads.filter { $0.category == .music }.map(\.sourceID)
             do {
                 try WCSession.default.updateApplicationContext([
-                    WatchPlaylist.playlistSupportKey: true, WatchPlaylist.musicIDsKey: songIDs
+                    WatchPlaylist.playlistSupportKey: true, WatchPlaylist.musicIDsKey: songIDs,
+                    WatchPlaylist.playlistSnapshotsKey: JSONEncoder().encode(playlists)
                 ])
             } catch {
-                // Keep playlist transfers available if a large library cannot send its inventory.
-                try? WCSession.default.updateApplicationContext([WatchPlaylist.playlistSupportKey: true])
+                // Manual transfers remain available if the full snapshot exceeds the system limit.
+                try? WCSession.default.updateApplicationContext([
+                    WatchPlaylist.playlistSupportKey: true, WatchPlaylist.musicIDsKey: songIDs
+                ])
             }
         }
     }
@@ -220,6 +224,8 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
             guard playlist.isValid, file.metadata?["playlistID"] as? String == playlist.id else { return }
             try FileManager.default.createDirectory(at: Self.playlistFolder, withIntermediateDirectories: true)
             let destination = Self.playlistFolder.appendingPathComponent(playlist.id + ".json")
+            if file.metadata?[WatchPlaylist.updateOnlyKey] as? Bool == true,
+               !FileManager.default.fileExists(atPath: destination.path) { return }
             if let previous = try? Data(contentsOf: destination),
                let saved = try? JSONDecoder().decode(WatchPlaylist.self, from: previous),
                saved.updatedAt > playlist.updatedAt { return }
@@ -228,6 +234,7 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
                 playlists.removeAll { $0.id == playlist.id }
                 playlists.append(playlist)
                 playlists.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                publishInventory()
             }
         } catch {
             Task { @MainActor in self.error = "プレイリストを保存できませんでした。" }

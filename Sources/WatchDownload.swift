@@ -80,6 +80,8 @@ struct WatchPlaylist: Codable, Identifiable {
     static let transferType = "playlist"
     static let playlistSupportKey = "playlistDownloads"
     static let musicIDsKey = "downloadedMusicIDs"
+    static let playlistSnapshotsKey = "playlistSnapshots"
+    static let updateOnlyKey = "updateExistingPlaylist"
 
     let id: String
     let name: String
@@ -89,8 +91,16 @@ struct WatchPlaylist: Codable, Identifiable {
     var isValid: Bool {
         (id == Self.favoritesID || UUID(uuidString: id) != nil) &&
             !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !songIDs.isEmpty && Set(songIDs).count == songIDs.count &&
+            Set(songIDs).count == songIDs.count &&
             songIDs.allSatisfy { WatchDownload.isValidSourceID($0, as: .music) }
+    }
+
+    func hasSameContent(as other: Self) -> Bool {
+        id == other.id && name == other.name && songIDs == other.songIDs
+    }
+
+    func additions(to previous: Self, storedMusicIDs: Set<String>) -> Set<String> {
+        Set(songIDs).subtracting(previous.songIDs).subtracting(storedMusicIDs)
     }
 
     func availableSongs(in downloads: [WatchDownload]) -> [WatchDownload] {

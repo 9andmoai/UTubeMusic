@@ -55,4 +55,17 @@ final class WatchDownloadTests: XCTestCase {
         let invalid = WatchPlaylist(id: "../other", name: "Playlist", songIDs: [ids[0]], updatedAt: Date())
         XCTAssertFalse(invalid.isValid)
     }
+
+    func testPlaylistEditSkipsStoredAudioAndKeepsRemovalAndOrderIndependent() {
+        let old = WatchPlaylist(id: UUID().uuidString, name: "Playlist",
+                                songIDs: ["00000000001", "00000000002", "00000000003"], updatedAt: Date())
+        let edit = WatchPlaylist(id: old.id, name: old.name,
+                                 songIDs: ["00000000003", "00000000004", "00000000001", "00000000005"], updatedAt: Date())
+        XCTAssertFalse(edit.hasSameContent(as: old))
+        XCTAssertEqual(edit.additions(to: old, storedMusicIDs: ["00000000004"]), ["00000000005"])
+        XCTAssertEqual(edit.additions(to: old, storedMusicIDs: ["00000000004", "00000000005"]), [])
+        let empty = WatchPlaylist(id: old.id, name: old.name, songIDs: [], updatedAt: Date())
+        XCTAssertTrue(empty.isValid)
+        XCTAssertEqual(empty.additions(to: old, storedMusicIDs: []), [])
+    }
 }

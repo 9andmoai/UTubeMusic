@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import Combine
 
 struct DownloadRemovalReport {
     var removed: [String] = []
@@ -14,6 +15,7 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var follows: [FollowSource] = []
     @Published var message: String?
     @Published private(set) var recoveryNeeded = false
+    let watchPlaylistsDidChange = PassthroughSubject<Void, Never>()
     let root: URL
     private let database: URL
     private let fm = FileManager.default
@@ -292,5 +294,8 @@ final class LibraryStore: ObservableObject {
             }
             try data.write(to: database, options: .atomic)
         } catch { songs = oldSongs; playlists = oldPlaylists; follows = oldFollows; throw error }
+        if oldPlaylists != playlists || oldSongs.filter(\.favorite).map(\.id) != favorites.map(\.id) {
+            watchPlaylistsDidChange.send()
+        }
     }
 }
