@@ -68,4 +68,21 @@ final class WatchDownloadTests: XCTestCase {
         XCTAssertTrue(empty.isValid)
         XCTAssertEqual(empty.additions(to: old, storedMusicIDs: []), [])
     }
+
+    func testPlaylistProgressCountsSavedWaitingAndFailedSeparately() throws {
+        let ids = ["00000000001", "00000000002", "00000000003", "00000000004"]
+        let playlist = WatchPlaylist(id: UUID().uuidString, name: "Progress", songIDs: ids, updatedAt: Date(),
+                                     pendingSongIDs: Array(ids.dropFirst()), failedSongIDs: [ids[3]])
+        let restored = try JSONDecoder().decode(WatchPlaylist.self, from: JSONEncoder().encode(playlist))
+        XCTAssertTrue(restored.isValid)
+        XCTAssertEqual(restored.syncStatus(storedMusicIDs: [ids[0]]),
+                       WatchPlaylistSyncStatus(total: 4, saved: 1, waiting: 2))
+        XCTAssertEqual(restored.syncStatus(storedMusicIDs: [ids[0]], watchFailures: [ids[2]]).needsAttention, 2)
+        XCTAssertEqual(restored.syncStatus(storedMusicIDs: Set(ids)).label, "同期完了")
+
+        let old = WatchPlaylist(id: playlist.id, name: playlist.name, songIDs: ids, updatedAt: playlist.updatedAt)
+        XCTAssertEqual(old.syncStatus(storedMusicIDs: [ids[0]]).waiting, 0)
+        XCTAssertFalse(old.hasSameContent(as: playlist))
+        XCTAssertEqual(old.additions(to: restored, storedMusicIDs: [ids[0], ids[1]]), [ids[2], ids[3]])
+    }
 }

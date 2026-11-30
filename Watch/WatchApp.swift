@@ -10,6 +10,11 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
     @Published private(set) var playing = false
     @Published private(set) var elapsed = 0.0
     @Published private(set) var error: String?
+    @Published private(set) var failedMusicIDs = Set(UserDefaults.standard.stringArray(forKey: "failedWatchMusicIDs") ?? [])
+
+    var storedMusicIDs: Set<String> {
+        Set(downloads.lazy.filter { $0.category == .music }.map(\.sourceID))
+    }
     private let player = AVPlayer()
     private var observer: Any?
     private var finished: NSObjectProtocol?
@@ -241,6 +246,11 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
+    private func markStorageFailure(_ id: String, failed: Bool) {
+        let changed = failed ? failedMusicIDs.insert(id).inserted : failedMusicIDs.remove(id) != nil
+        if changed { UserDefaults.standard.set(Array(failedMusicIDs), forKey: "failedWatchMusicIDs") }
+    }
+
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         if file.metadata?["type"] as? String == WatchPlaylist.transferType {
             receivePlaylist(file)
@@ -259,11 +269,17 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
             Task { @MainActor in
                 downloads.removeAll { $0.id == item.id }
                 downloads.insert(item, at: 0)
-                if item.category == .music { publishInventory() }
+                if item.category == .music {
+                    markStorageFailure(item.sourceID, failed: false)
+                    publishInventory()
+                }
             }
         } catch {
             try? FileManager.default.removeItem(at: audio)
-            Task { @MainActor in self.error = "Watchに音声を保存できませんでした。" }
+            Task { @MainActor in
+                if item.category == .music { markStorageFailure(item.sourceID, failed: true) }
+                self.error = "Watchに音声を保存できませんでした。"
+            }
         }
     }
 }
@@ -282,11 +298,17 @@ struct UTubeMusicWatchApp: App {
                     }
                     if !store.playlists.isEmpty {
                         Section("プレイリスト") {
+                            let musicIDs = store.storedMusicIDs
                             ForEach(store.playlists) { playlist in
+                                let status = playlist.syncStatus(storedMusicIDs: musicIDs, watchFailures: store.failedMusicIDs)
                                 NavigationLink {
                                     playlistDetail(playlist.id)
                                 } label: {
-                                    Label(playlist.name, systemImage: "music.note.list")
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(playlist.name).lineLimit(2)
+                                        Label("\(status.label) · \(status.countLabel)", systemImage: status.symbol)
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
                                 }
                                 .swipeActions {
                                     Button("リストを削除", role: .destructive) { store.deletePlaylist(playlist) }
@@ -323,16 +345,27 @@ struct UTubeMusicWatchApp: App {
 
     @ViewBuilder private func playlistDetail(_ id: String) -> some View {
         if let playlist = store.playlists.first(where: { $0.id == id }) {
-            let available = playlist.availableSongs(in: store.downloads)
+            let status = playlist.syncStatus(storedMusicIDs: store.storedMusicIDs, watchFailures: store.failedMusicIDs)
             List {
-                Text("保存済み \(available.count) / \(playlist.songIDs.count)曲")
-                    .font(.footnote).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(status.label, systemImage: status.symbol).font(.footnote.bold())
+                    Text("保存済み \(status.countLabel)").font(.caption).foregroundStyle(.secondary)
+                    if status.waiting > 0 {
+                        ProgressView(value: Double(status.saved), total: Double(status.total))
+                            .accessibilityLabel("保存済み \(status.countLabel)")
+                        Text("残り \(status.waiting)曲を転送待ち").font(.caption2)
+                    }
+                    if status.needsAttention > 0 {
+                        Text("\(status.needsAttention)曲は未保存。iPhoneの「Apple Watchにダウンロード」から再試行できます。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
                 Button { store.start(playlist, shuffle: false) } label: {
                     Label("順番に再生", systemImage: "play.fill")
-                }.disabled(available.isEmpty)
+                }.disabled(status.saved == 0)
                 Button { store.start(playlist, shuffle: true) } label: {
                     Label("シャッフル再生", systemImage: "shuffle")
-                }.disabled(available.isEmpty)
+                }.disabled(status.saved == 0)
                 if store.current != nil {
                     NavigationLink { player } label: { Label("再生中", systemImage: "waveform") }
                 }

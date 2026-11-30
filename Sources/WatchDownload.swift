@@ -87,20 +87,35 @@ struct WatchPlaylist: Codable, Identifiable {
     let name: String
     let songIDs: [String]
     let updatedAt: Date
+    var pendingSongIDs: [String]? = nil
+    var failedSongIDs: [String]? = nil
 
     var isValid: Bool {
         (id == Self.favoritesID || UUID(uuidString: id) != nil) &&
             !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             Set(songIDs).count == songIDs.count &&
+            Set(pendingSongIDs ?? []).isSubset(of: songIDs) &&
+            Set(failedSongIDs ?? []).isSubset(of: pendingSongIDs ?? []) &&
             songIDs.allSatisfy { WatchDownload.isValidSourceID($0, as: .music) }
     }
 
     func hasSameContent(as other: Self) -> Bool {
-        id == other.id && name == other.name && songIDs == other.songIDs
+        id == other.id && name == other.name && songIDs == other.songIDs &&
+            (pendingSongIDs ?? []) == (other.pendingSongIDs ?? []) &&
+            (failedSongIDs ?? []) == (other.failedSongIDs ?? [])
     }
 
     func additions(to previous: Self, storedMusicIDs: Set<String>) -> Set<String> {
-        Set(songIDs).subtracting(previous.songIDs).subtracting(storedMusicIDs)
+        let acknowledged = Set(previous.songIDs).subtracting(previous.pendingSongIDs ?? [])
+        return Set(songIDs).subtracting(acknowledged).subtracting(storedMusicIDs)
+    }
+
+    func syncStatus(storedMusicIDs: Set<String>, watchFailures: Set<String> = []) -> WatchPlaylistSyncStatus {
+        let missing = Set(songIDs).subtracting(storedMusicIDs)
+        let failures = Set(failedSongIDs ?? []).union(watchFailures)
+        let waiting = Set(pendingSongIDs ?? []).subtracting(failures)
+        return WatchPlaylistSyncStatus(total: songIDs.count, saved: songIDs.count - missing.count,
+                                       waiting: missing.intersection(waiting).count)
     }
 
     func availableSongs(in downloads: [WatchDownload]) -> [WatchDownload] {
@@ -108,4 +123,24 @@ struct WatchPlaylist: Codable, Identifiable {
                                uniquingKeysWith: { first, _ in first })
         return songIDs.compactMap { music[$0] }
     }
+}
+
+
+struct WatchPlaylistSyncStatus: Equatable {
+    let total: Int
+    let saved: Int
+    let waiting: Int
+
+    var needsAttention: Int { total - saved - waiting }
+    var label: String {
+        if saved == total { return "同期完了" }
+        if waiting > 0 { return "転送待ち・転送中" }
+        return "未保存の曲あり"
+    }
+    var symbol: String {
+        if saved == total { return "checkmark.circle.fill" }
+        if waiting > 0 { return "arrow.down.circle" }
+        return "exclamationmark.circle"
+    }
+    var countLabel: String { "\(saved) / \(total)曲" }
 }

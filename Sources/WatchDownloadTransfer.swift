@@ -16,6 +16,7 @@ final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate
     private var syncTask: Task<Void, Never>?
     private var syncRequestedWhileBusy = false
     private var attemptedAudio: Set<String> = []
+    private var failedAudio: Set<String> = []
     private var attemptedManifests: [String: WatchPlaylist] = [:]
     private var watchPlaylists: [WatchPlaylist] = []
     private var activationGeneration = UUID()
@@ -39,6 +40,7 @@ final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate
         playlistSupported = context[WatchPlaylist.playlistSupportKey] as? Bool == true
         watchMusicIDs = Set(context[WatchPlaylist.musicIDsKey] as? [String] ?? [])
         attemptedAudio.subtract(watchMusicIDs)
+        failedAudio.subtract(watchMusicIDs)
         let snapshots = (context[WatchPlaylist.playlistSnapshotsKey] as? Data)
             .flatMap { try? JSONDecoder().decode([WatchPlaylist].self, from: $0) } ?? []
         watchPlaylists = context[WatchPlaylist.musicIDsKey] == nil ? [] : snapshots.filter(\.isValid)
@@ -66,7 +68,10 @@ final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate
         guard ready, playlistSupported, !busy else { return }
         var seen = Set<String>()
         let ordered = songs.filter { WatchDownload.isValidSourceID($0.id, as: .music) && seen.insert($0.id).inserted }
-        let playlist = WatchPlaylist(id: id, name: name, songIDs: ordered.map(\.id), updatedAt: Date())
+        let ids = ordered.map(\.id)
+        failedAudio.subtract(ids)
+        let playlist = WatchPlaylist(id: id, name: name, songIDs: ids, updatedAt: Date(),
+                                     pendingSongIDs: ids.filter { !watchMusicIDs.contains($0) })
         guard playlist.isValid, !playlist.songIDs.isEmpty else { return }
 
         busy = true
@@ -91,9 +96,11 @@ final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate
                 continue
             }
             playlistMessages[id] = "\(ordered.count)曲中\(index + 1)曲目を準備中…"
+            attemptedAudio.insert(song.id)
             do {
                 try await queueAudio(song, kind: .music, library: library, generation: generation)
             } catch {
+                failedAudio.insert(song.id)
                 failures.append(song.title)
             }
         }
@@ -107,6 +114,7 @@ final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate
 
     func retryPlaylistUpdates() {
         attemptedAudio.removeAll()
+        failedAudio.removeAll()
         attemptedManifests.removeAll()
         schedulePlaylistUpdates()
     }
@@ -150,16 +158,15 @@ final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate
             var seen = Set<String>()
             let ordered = songs.filter { WatchDownload.isValidSourceID($0.id, as: .music) && seen.insert($0.id).inserted }
             let desired = WatchPlaylist(id: id, name: name, songIDs: ordered.map(\.id), updatedAt: Date())
-            guard !desired.hasSameContent(as: previous),
-                  !WCSession.default.outstandingFileTransfers.contains(where: {
+            guard !WCSession.default.outstandingFileTransfers.contains(where: {
                       $0.file.metadata?["playlistID"] as? String == id
                   }) else { continue }
 
-            // Send order changes and removals even while new audio is in transit. Add new tracks
-            // to the manifest after the Watch confirms they are stored so failed transfers can retry.
             let missing = desired.additions(to: previous, storedMusicIDs: watchMusicIDs)
-            let update = WatchPlaylist(id: id, name: name, songIDs: desired.songIDs.filter { !missing.contains($0) },
-                                       updatedAt: desired.updatedAt)
+            let pending = desired.songIDs.filter(missing.contains)
+            var update = desired
+            update.pendingSongIDs = pending
+            update.failedSongIDs = pending.filter(failedAudio.contains)
             if !update.hasSameContent(as: previous), attemptedManifests[id]?.hasSameContent(as: update) != true {
                 attemptedManifests[id] = update
                 do { try queueManifest(update, updateOnly: true) }
@@ -170,7 +177,11 @@ final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate
                 guard ready, generation == activationGeneration else { return }
                 guard attemptedAudio.insert(song.id).inserted else { continue }
                 do { try await queueAudio(song, kind: .music, library: library, generation: generation) }
-                catch { playlistMessages[id] = "「\(song.title)」を準備できませんでした。次にアプリを開いたときに再試行します。" }
+                catch {
+                    failedAudio.insert(song.id)
+                    syncRequestedWhileBusy = true
+                    playlistMessages[id] = "「\(song.title)」を準備できませんでした。次にアプリを開いたときに再試行します。"
+                }
             }
         }
     }
@@ -244,6 +255,7 @@ final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate
         Task { @MainActor in
             activationGeneration = UUID()
             attemptedAudio.removeAll()
+            failedAudio.removeAll()
             attemptedManifests.removeAll()
             updateAvailability()
         }
@@ -265,6 +277,11 @@ final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate
                 playlistMessages[playlistID] = "プレイリスト情報を送れませんでした。 " + error.localizedDescription
             }
             if let id {
+                if error != nil, id.hasPrefix("music-") {
+                    let sourceID = String(id.dropFirst("music-".count))
+                    failedAudio.insert(sourceID)
+                    schedulePlaylistUpdates()
+                }
                 messages[id] = error.map { "Watchへの転送に失敗しました。 " + $0.localizedDescription } ??
                     "転送が完了しました。Watchの「ダウンロード」を確認してください。"
             }
