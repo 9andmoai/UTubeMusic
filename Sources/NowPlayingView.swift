@@ -28,7 +28,7 @@ struct NowPlayingView: View {
                             Text(player.playbackSource.title).font(.caption2).lineLimit(1).foregroundStyle(Palette.secondary)
                         }
                         Spacer()
-                        IconButton(symbol: "ellipsis", label: "曲のメニュー") { showActions = true }
+                        IconButton(symbol: "ellipsis", label: player.playbackSource.isPodcast ? "エピソードのメニュー" : "曲のメニュー") { showActions = true }
                     }
                     if let song = player.current {
                         SongArtwork(song: song, size: min(geo.size.width - 48, min(max(160, geo.size.height * 0.36), 360)), radius: 16)
@@ -86,8 +86,9 @@ struct NowPlayingView: View {
             .sheet(isPresented: $showQueue) { QueueView() }
             .sheet(isPresented: $showActions) {
                 if let song = player.current {
-                    if let saved = library.song(song.id) { SongActionsSheet(song: saved) }
-                    else { SaveSongSheet(song: song) }
+                    SongActionsSheet(song: library.song(song.id) ?? song,
+                                     playFromContext: { player.play() },
+                                     kind: player.playbackSource.isPodcast ? .podcast : .music)
                 }
             }
             .onChange(of: player.lyricsSongID, initial: true) { _, id in lyrics.load(id) }

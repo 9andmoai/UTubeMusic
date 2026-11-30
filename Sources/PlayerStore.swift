@@ -273,7 +273,8 @@ final class PlayerStore: ObservableObject {
     func toggleShuffle() { queue.toggleShuffle() }
     func toggleRepeat() { queue.repeatMode = queue.repeatMode.next }
     private var queueSources: [String: PlaybackSource] = [:]
-    struct ContinueEpisode: Codable {
+    struct ContinueEpisode: Codable, Identifiable {
+        var id: String { song.id }
         let song: Song
         let show: String
     }

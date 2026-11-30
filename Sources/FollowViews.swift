@@ -122,8 +122,6 @@ struct FollowDetailView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var order = EpisodeOrder.newest
-    @State private var watchEpisode: Song?
-    @State private var saveSong: Song?
     @State private var songMenu: Song?
 
     private enum EpisodeOrder: String, CaseIterable, Identifiable {
@@ -192,10 +190,10 @@ struct FollowDetailView: View {
                     }.pickerStyle(.segmented)
                     PrimaryButton(title: "上から連続再生", symbol: "play.fill") { play(first) }
                     ForEach(tracks) { episode in
-                        SongRow(song: episode, subtitle: UserDefaults.standard.bool(forKey: "episode.finished." + episode.id) ? "再生済み" : (player.episodePosition(episode.id) > 0 ? "続きから · " + Song.clock(player.episodePosition(episode.id)) : episode.timeLabel), trailing: "applewatch",
-                                trailingLabel: "Apple Watchに送る", actionLabel: "\(episode.title)を再生") {
+                        SongRow(song: episode, subtitle: UserDefaults.standard.bool(forKey: "episode.finished." + episode.id) ? "再生済み" : (player.episodePosition(episode.id) > 0 ? "続きから · " + Song.clock(player.episodePosition(episode.id)) : episode.timeLabel),
+                                actionLabel: "\(episode.title)を再生") {
                             play(episode)
-                        } more: { watchEpisode = episode }
+                        } more: { songMenu = episode }
                     }
                 }
                 if let feed, (feed.songs ?? []).isEmpty && (feed.items ?? []).isEmpty && (feed.follows ?? []).isEmpty {
@@ -209,10 +207,8 @@ struct FollowDetailView: View {
         .toolbar { ToolbarItem(placement: .topBarTrailing) { IconButton(symbol: "arrow.clockwise", label: "更新") { Task { await refresh() } }.disabled(loading) } }
         .task { await refresh() }
         .refreshable { await refresh() }
-        .sheet(item: $watchEpisode) { WatchEpisodeSheet(episode: $0) }
-        .sheet(item: $saveSong) { SaveSongSheet(song: $0) }
         .sheet(item: $songMenu) { song in
-            SongActionsSheet(song: song, playFromContext: { play(song) })
+            SongActionsSheet(song: song, playFromContext: { play(song) }, kind: isArtist ? .music : .podcast)
         }
         .appFeedback()
     }
@@ -238,7 +234,7 @@ struct FollowDetailView: View {
                             ForEach(page) { song in
                                 let saved = library.song(song.id)
                                 SongRow(song: saved ?? song, actionLabel: "\(song.title)を再生", action: { play(song) }) {
-                                    if let saved { songMenu = saved } else { saveSong = song }
+                                    songMenu = saved ?? song
                                 }
                             }
                         }.containerRelativeFrame(.horizontal) { width, _ in

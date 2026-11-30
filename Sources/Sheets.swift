@@ -44,7 +44,6 @@ struct SaveSongSheet: View {
                         Text("下で、お気に入りやプレイリストへの追加も選べます。")
                             .font(.caption).foregroundStyle(Palette.secondary)
                     }
-                    QueueActions(song: song)
                     Toggle(isOn: $favorite) {
                         Label("お気に入りに追加", systemImage: favorite ? "heart.fill" : "heart")
                     }.tint(Palette.accent).padding(16).background(Palette.surface, in: RoundedRectangle(cornerRadius: 15))
@@ -151,6 +150,7 @@ struct BatchSaveSheet: View {
 struct SongActionsSheet: View {
     let song: Song
     var playFromContext: (() -> Void)? = nil
+    var kind: WatchMediaKind = .music
     @EnvironmentObject private var music: MusicService
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: PlayerStore
@@ -158,6 +158,12 @@ struct SongActionsSheet: View {
     @State private var delete = false
     @State private var removeDownload = false
     @State private var editIntro = false
+    @State private var showSave = false
+    @State private var showWatch = false
+
+    private var saved: Song? { library.song(song.id) }
+    private var audio: Song { saved ?? song }
+    private var canDownloadToWatch: Bool { library.isAvailable(audio) || song.hasYouTubeSource }
     var body: some View {
         NavigationStack {
             List {
@@ -165,43 +171,68 @@ struct SongActionsSheet: View {
                     SongArtwork(song: song, size: 64)
                     VStack(alignment: .leading, spacing: 6) { Text(song.title).font(.headline); Text(song.artist).font(.caption).foregroundStyle(Palette.secondary) }
                 }.listRowBackground(Color.clear)
-                Button { library.toggleFavorite(song.id) } label: {
-                    Label(library.song(song.id)?.favorite == true ? "お気に入りから外す" : "お気に入りに追加", systemImage: library.song(song.id)?.favorite == true ? "heart.fill" : "heart")
-                }
-                if !library.isAvailable(song) {
-                    Button { music.save(song, favorite: song.favorite, playlistIDs: []); dismiss() } label: { Label("オフライン用にダウンロード", systemImage: "arrow.down.circle") }
-                }
-                if library.canRemoveDownload(library.song(song.id) ?? song) {
-                    Button { removeDownload = true } label: {
-                        Label("ダウンロードだけ削除", systemImage: "arrow.down.circle")
-                    }.accessibilityIdentifier("remove-download")
-                }
-                Button {
-                    if let playFromContext { playFromContext() }
-                    else { player.start(library.songs, at: song) }
-                    dismiss()
-                } label: { Label("再生", systemImage: "play.fill") }
-                    .disabled(playFromContext == nil && !library.isPlayable(song))
-                QueueActions(song: song)
-                Button { editIntro = true } label: {
-                    Label("冒頭の無音をスキップ", systemImage: "forward.frame")
-                }
-                Section("プレイリストに追加") {
-                    if library.playlists.isEmpty { Text("ライブラリの＋からプレイリストを作成できます。").font(.caption).foregroundStyle(Palette.secondary) }
-                    ForEach(library.playlists) { playlist in
-                        Button {
-                            do { try library.add(song.id, to: playlist.id); dismiss() } catch { library.message = error.localizedDescription }
-                        } label: { Label(playlist.name, systemImage: playlist.songIDs.contains(song.id) ? "checkmark.circle.fill" : "plus.circle") }
+                if kind == .music {
+                    if saved != nil {
+                        Button { library.toggleFavorite(song.id) } label: {
+                            Label(audio.favorite ? "お気に入りから外す" : "お気に入りに追加", systemImage: audio.favorite ? "heart.fill" : "heart")
+                        }
+                    } else {
+                        Button { showSave = true } label: { Label("ライブラリ・プレイリストに追加", systemImage: "plus.circle") }
                     }
                 }
-                if let url = library.file(song.fileName), library.isAvailable(song) {
-                    ShareLink(item: url) { Label("音声ファイルを共有", systemImage: "square.and.arrow.up") }
+                Section {
+                    if kind == .music, let saved, !library.isAvailable(saved), saved.hasYouTubeSource {
+                        Button { music.save(saved, favorite: saved.favorite, playlistIDs: []); dismiss() } label: {
+                            Label("このiPhoneにダウンロード", systemImage: "arrow.down.circle")
+                        }
+                    }
+                    Button { showWatch = true } label: {
+                        Label(WatchDownloadSheet.title, systemImage: "applewatch")
+                    }.disabled(!canDownloadToWatch)
+                        .accessibilityIdentifier("watch-download")
+                    if kind == .music, library.canRemoveDownload(audio) {
+                        Button { removeDownload = true } label: {
+                            Label("ダウンロードだけ削除", systemImage: "arrow.down.circle")
+                        }.accessibilityIdentifier("remove-download")
+                    }
                 }
                 Section {
-                    Button(role: .destructive) { delete = true } label: { Label("ライブラリから削除", systemImage: "trash") }
+                    Button {
+                        if let playFromContext { playFromContext() }
+                        else { player.start(library.songs, at: audio) }
+                        dismiss()
+                    } label: { Label("再生", systemImage: "play.fill") }
+                        .disabled(playFromContext == nil && !library.isPlayable(audio))
+                    if kind == .music {
+                        QueueActions(song: audio)
+                        Button { editIntro = true } label: {
+                            Label("冒頭の無音をスキップ", systemImage: "forward.frame")
+                        }.disabled(saved == nil)
+                    }
+                }
+                if kind == .music, let saved {
+                    Section("プレイリストに追加") {
+                        if library.playlists.isEmpty { Text("ライブラリの＋からプレイリストを作成できます。").font(.caption).foregroundStyle(Palette.secondary) }
+                        ForEach(library.playlists) { playlist in
+                            Button {
+                                do { try library.add(saved.id, to: playlist.id); dismiss() }
+                                catch { library.message = error.localizedDescription }
+                            } label: {
+                                Label(playlist.name, systemImage: playlist.songIDs.contains(saved.id) ? "checkmark.circle.fill" : "plus.circle")
+                            }
+                        }
+                    }
+                    if let url = library.file(saved.fileName), library.isAvailable(saved) {
+                        ShareLink(item: url) { Label("音声ファイルを共有", systemImage: "square.and.arrow.up") }
+                    }
+                    Section {
+                        Button(role: .destructive) { delete = true } label: { Label("ライブラリから削除", systemImage: "trash") }
+                    }
                 }
             }.scrollContentBackground(.hidden).background(Palette.background).tint(Palette.text)
                 .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("閉じる") { dismiss() } } }
+                .sheet(isPresented: $showWatch) { WatchDownloadSheet(song: audio, kind: kind) }
+                .sheet(isPresented: $showSave) { SaveSongSheet(song: song) }
                 .sheet(isPresented: $editIntro) { IntroSkipSheet(song: library.song(song.id) ?? song) }
                 .confirmationDialog("このiPhoneから曲を削除しますか？プレイリストからも外れます。検索から再保存できます。", isPresented: $delete, titleVisibility: .visible) {
                     Button("曲とファイルを削除", role: .destructive) {
@@ -326,7 +357,7 @@ struct SettingsView: View {
                         .font(.subheadline).foregroundStyle(Palette.secondary)
                 }
                 Section {
-                    LabeledContent("バージョン", value: "0.4.5 開発版")
+                    LabeledContent("バージョン", value: "0.4.6 開発版")
                     Text("個人用の音楽ライブラリ。曲の取得はYouTubeの仕様や制限により失敗する場合があります。")
                         .font(.caption).foregroundStyle(Palette.secondary)
                     Text("Python / yt-dlp / yt-dlp-ejs / certifi / yt-dlp-apple-webkit-jsi / ytmusicapi / requests を使用。ライセンスはアプリ内の同梱ファイル ThirdPartyNotices を参照。")

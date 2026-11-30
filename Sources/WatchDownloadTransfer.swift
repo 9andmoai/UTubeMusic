@@ -2,11 +2,11 @@ import SwiftUI
 import WatchConnectivity
 
 @MainActor
-final class WatchEpisodeTransfer: NSObject, ObservableObject, WCSessionDelegate {
-    static let shared = WatchEpisodeTransfer()
+final class WatchDownloadTransfer: NSObject, ObservableObject, WCSessionDelegate {
+    static let shared = WatchDownloadTransfer()
     @Published private(set) var ready = false
     @Published private(set) var busy = false
-    @Published private(set) var message: String?
+    @Published private(set) var messages: [String: String] = [:]
     private let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("UTubeMusic-WatchTransfers", isDirectory: true)
 
@@ -23,25 +23,36 @@ final class WatchEpisodeTransfer: NSObject, ObservableObject, WCSessionDelegate 
         ready = session.activationState == .activated && session.isPaired && session.isWatchAppInstalled
     }
 
-    func send(_ episode: Song, library: LibraryStore) async {
+    func send(_ song: Song, kind: WatchMediaKind, library: LibraryStore) async {
         guard ready, !busy else { return }
+        let id = kind.storageID(for: song.id)
         let session = WCSession.default
-        guard !session.outstandingFileTransfers.contains(where: { $0.file.metadata?["id"] as? String == episode.id }) else {
-            message = "このエピソードは転送待ちです。"; return
+        guard !session.outstandingFileTransfers.contains(where: { WatchDownload.transferID($0.file.metadata) == id }) else {
+            messages[id] = "すでにWatchへの転送を待っています。"
+            return
         }
-        busy = true; message = "音声を準備中…"
+
+        let saved = library.song(song.id) ?? song
+        let local = library.isAvailable(saved) ? library.file(saved.fileName) : nil
+        let fileExtension = local?.pathExtension.lowercased() ?? "m4a"
+        guard WatchDownload.audioExtensions.contains(fileExtension), local != nil || song.hasYouTubeSource else {
+            messages[id] = "転送できる音声ファイルが見つかりません。"
+            return
+        }
+
+        busy = true
+        messages[id] = "音声を準備中…"
         defer { busy = false }
-        let file = folder.appendingPathComponent(UUID().uuidString + ".m4a")
+        let file = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(fileExtension)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            if let saved = library.song(episode.id), let url = library.file(saved.fileName),
-               library.isAvailable(saved), url.pathExtension.lowercased() == "m4a" {
-                try FileManager.default.copyItem(at: url, to: file)
+            if let local {
+                try FileManager.default.copyItem(at: local, to: file)
             } else {
-                let source = try await PythonService.shared.request(["op": "resolve", "id": episode.id])
-                guard source.song?.id == episode.id, let value = source.url, let url = URL(string: value),
+                let source = try await PythonService.shared.request(["op": "resolve", "id": song.id])
+                guard source.song?.id == song.id, let value = source.url, let url = URL(string: value),
                       url.scheme == "https", url.host?.hasSuffix(".googlevideo.com") == true else {
-                    throw AppFailure("エピソードの音声を取得できませんでした。")
+                    throw AppFailure("音声を取得できませんでした。")
                 }
                 try await AudioTransfer.download(url: url, headers: source.headers ?? [:], expected: source.bytes ?? 0, to: file) { _ in }
             }
@@ -49,12 +60,13 @@ final class WatchEpisodeTransfer: NSObject, ObservableObject, WCSessionDelegate 
             try Task.checkCancellation()
             updateAvailability()
             guard ready else { throw AppFailure("Watchとの接続を確認してください。") }
-            session.transferFile(file, metadata: ["id": episode.id, "title": episode.title,
-                                                  "publisher": episode.artist, "duration": duration])
-            message = "転送を予約しました。Watchの「エピソード」に届くまでお待ちください。"
+            session.transferFile(file, metadata: ["id": id, "title": song.title,
+                                                  "publisher": song.artist, "duration": duration,
+                                                  "kind": kind.rawValue, "fileExtension": fileExtension])
+            messages[id] = "転送を予約しました。Watchの「ダウンロード」に届くまでお待ちください。"
         } catch {
             try? FileManager.default.removeItem(at: file)
-            message = error.localizedDescription
+            messages[id] = error.localizedDescription
         }
     }
 
@@ -64,7 +76,7 @@ final class WatchEpisodeTransfer: NSObject, ObservableObject, WCSessionDelegate 
             if activationState == .activated {
                 let pending = Set(session.outstandingFileTransfers.map { $0.file.fileURL.lastPathComponent })
                 let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-                for file in files where file.pathExtension == "m4a" && UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil &&
+                for file in files where WatchDownload.audioExtensions.contains(file.pathExtension.lowercased()) && UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil &&
                     !busy && !pending.contains(file.lastPathComponent) {
                     try? FileManager.default.removeItem(at: file)
                 }
@@ -77,30 +89,36 @@ final class WatchEpisodeTransfer: NSObject, ObservableObject, WCSessionDelegate 
     nonisolated func sessionDidDeactivate(_ session: WCSession) { session.activate() }
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
         let file = fileTransfer.file.fileURL
+        let id = WatchDownload.transferID(fileTransfer.file.metadata)
         Task { @MainActor in
             if file.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL {
                 try? FileManager.default.removeItem(at: file)
             }
-            message = error.map { "Watchへの転送に失敗しました。"+$0.localizedDescription } ?? "Watchへ送信しました。"
+            if let id {
+                messages[id] = error.map { "Watchへの転送に失敗しました。 " + $0.localizedDescription } ??
+                    "転送が完了しました。Watchの「ダウンロード」を確認してください。"
+            }
         }
     }
 }
 
 @MainActor
-struct WatchEpisodeSheet: View {
-    let episode: Song
+struct WatchDownloadSheet: View {
+    let song: Song
+    let kind: WatchMediaKind
+    static let title = "Apple Watchにダウンロード"
     @EnvironmentObject private var library: LibraryStore
-    @ObservedObject private var transfer = WatchEpisodeTransfer.shared
+    @ObservedObject private var transfer = WatchDownloadTransfer.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Apple Watchで聴く", systemImage: "applewatch").font(.title2.bold())
-            Text(episode.title).font(.headline)
-            Text(transfer.ready ? "音声をWatchへ転送すると、iPhoneを持たずに再生できます。" :
-                "ペアリングしたApple WatchにUTube Musicを入れてください。").foregroundStyle(Palette.secondary)
-            if let message = transfer.message { Text(message).font(.footnote) }
-            PrimaryButton(title: "エピソードを送る", symbol: "arrow.down.circle") {
-                Task { await transfer.send(episode, library: library) }
+            Label(Self.title, systemImage: "applewatch").font(.title2.bold())
+            Text(song.title).font(.headline)
+            Text(transfer.ready ? "Watchに保存すると、iPhoneを持たずにオフラインで聴けます。" :
+                "ペアリングしたApple Watchに最新版のUTube Musicを入れてください。").foregroundStyle(Palette.secondary)
+            if let message = transfer.messages[kind.storageID(for: song.id)] { Text(message).font(.footnote) }
+            PrimaryButton(title: "ダウンロード", symbol: "arrow.down.circle") {
+                Task { await transfer.send(song, kind: kind, library: library) }
             }.disabled(!transfer.ready || transfer.busy)
         }
         .padding(24)

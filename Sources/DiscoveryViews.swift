@@ -106,7 +106,7 @@ struct SongSearchResults: View {
                         SongRow(song: existing ?? song, actionLabel: "\(song.title)を再生") {
                             player.start(search.results, at: song, source: .search)
                         } more: {
-                            if let existing { menu = existing } else { save = song }
+                            menu = existing ?? song
                         }
                     }
                 }
@@ -116,7 +116,9 @@ struct SongSearchResults: View {
                     EmptyPanel(symbol: "music.magnifyingglass", title: "曲が見つかりませんでした", detail: "別の曲名やアーティストで探してみてください。")
                 } else { Text("ここまで\(search.results.count)曲を表示").font(.caption).foregroundStyle(Palette.secondary).padding(.vertical, 22) }
             }
-        }.sheet(item: $save) { SaveSongSheet(song: $0, initialPlaylistIDs: destination?.initialPlaylistIDs ?? []) }.sheet(item: $menu) { SongActionsSheet(song: $0) }
+        }.sheet(item: $save) { SaveSongSheet(song: $0, initialPlaylistIDs: destination?.initialPlaylistIDs ?? []) }.sheet(item: $menu) { song in
+            SongActionsSheet(song: song, playFromContext: { player.start(search.results, at: song, source: .search) })
+        }
     }
 }
 struct CatalogSearchResults: View {
@@ -154,7 +156,6 @@ struct RemoteCollectionView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var music: MusicService
     @EnvironmentObject private var player: PlayerStore
-    @State private var save: Song?
     @State private var menu: Song?
     @State private var confirm = false
     @State private var showDownloads = false
@@ -201,7 +202,7 @@ struct RemoteCollectionView: View {
                             SongRow(song: existing ?? song, actionLabel: "\(song.title)を再生") {
                                 play(song)
                             } more: {
-                                if let existing { menu = existing } else { save = song }
+                                menu = existing ?? song
                             }
                         }
                     }
@@ -212,7 +213,6 @@ struct RemoteCollectionView: View {
             .toolbar(.visible, for: .navigationBar).toolbarBackground(Palette.background, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { IconButton(symbol: "arrow.down.circle", label: "保存の状況") { showDownloads = true } } }
             .task { if !store.loaded { await store.open(item) } }
-            .sheet(item: $save) { SaveSongSheet(song: $0) }
             .sheet(item: $menu) { song in SongActionsSheet(song: song, playFromContext: { play(song) }) }
             .sheet(isPresented: $showDownloads) { DownloadsView() }
             .sheet(isPresented: $confirm, onDismiss: {

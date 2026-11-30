@@ -2,25 +2,17 @@ import SwiftUI
 import AVFoundation
 import WatchConnectivity
 
-private struct Episode: Codable, Identifiable {
-    let id: String
-    let file: String
-    let title: String
-    let publisher: String
-    let duration: Double
-}
-
 @MainActor
 private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
-    @Published private(set) var episodes: [Episode] = []
-    @Published private(set) var current: Episode?
+    @Published private(set) var downloads: [WatchDownload] = []
+    @Published private(set) var current: WatchDownload?
     @Published private(set) var playing = false
     @Published private(set) var elapsed = 0.0
     @Published private(set) var error: String?
     private let player = AVPlayer()
     private var observer: Any?
     private var finished: NSObjectProtocol?
-    private var queue: [Episode] = []
+    private var queue: [WatchDownload] = []
     private var generation = UUID()
 
     nonisolated private static var folder: URL {
@@ -41,8 +33,8 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
                 let position = self.player.currentTime().seconds
                 if position.isFinite { self.elapsed = position }
                 self.playing = self.player.rate > 0
-                if self.playing, let episode = self.current, position.isFinite, position >= 1 {
-                    let key = "episode.position." + episode.id
+                if self.playing, let item = self.current, item.category == .podcast, position.isFinite, position >= 1 {
+                    let key = item.resumeKey
                     if abs(position - UserDefaults.standard.double(forKey: key)) >= 3 {
                         UserDefaults.standard.set(position, forKey: key)
                     }
@@ -53,7 +45,9 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
             let item = note.object as? AVPlayerItem
             Task { @MainActor in
                 guard let self, item === self.player.currentItem else { return }
-                if let episode = self.current { UserDefaults.standard.removeObject(forKey: "episode.position." + episode.id) }
+                if let download = self.current, download.category == .podcast {
+                    UserDefaults.standard.removeObject(forKey: download.resumeKey)
+                }
                 self.next()
             }
         }
@@ -61,35 +55,40 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
 
     private func reload() {
         let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        episodes = files.filter { $0.pathExtension == "json" }.sorted {
-            let key = Set([URLResourceKey.contentModificationDateKey])
+        downloads = files.filter { $0.pathExtension == "json" }.sorted {
+            let key: Set<URLResourceKey> = [.contentModificationDateKey]
             let left = (try? $0.resourceValues(forKeys: key).contentModificationDate) ?? .distantPast
             let right = (try? $1.resourceValues(forKeys: key).contentModificationDate) ?? .distantPast
             return left == right ? $0.lastPathComponent < $1.lastPathComponent : left > right
         }.compactMap {
-            guard let data = try? Data(contentsOf: $0), let episode = try? JSONDecoder().decode(Episode.self, from: data),
-                  UUID(uuidString: episode.file) != nil,
-                  FileManager.default.fileExists(atPath: audio(episode).path) else { return nil }
-            return episode
+            guard let data = try? Data(contentsOf: $0),
+                  let item = try? JSONDecoder().decode(WatchDownload.self, from: data),
+                  item.isValid, $0.deletingPathExtension().lastPathComponent == item.id,
+                  FileManager.default.fileExists(atPath: Self.audio(item).path) else { return nil }
+            return item
         }
     }
 
-    private func audio(_ episode: Episode) -> URL {
-        Self.folder.appendingPathComponent(episode.file + ".m4a")
+    nonisolated private static func audio(_ item: WatchDownload) -> URL {
+        folder.appendingPathComponent(item.file).appendingPathExtension(item.audioExtension)
     }
 
-    func start(_ episode: Episode) {
-        queue = Array(episodes.drop(while: { $0.id != episode.id }))
-        load(episode)
+    func start(_ item: WatchDownload) {
+        queue = downloads.filter { $0.category == item.category }
+        load(item)
     }
 
-    private func load(_ episode: Episode) {
+    private func load(_ item: WatchDownload) {
         player.pause()
-        current = episode; elapsed = 0; playing = false
-        player.replaceCurrentItem(with: AVPlayerItem(url: audio(episode)))
-        let position = UserDefaults.standard.double(forKey: "episode.position." + episode.id)
-        if position > 0 && position < episode.duration {
-            player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+        current = item
+        elapsed = 0
+        playing = false
+        player.replaceCurrentItem(with: AVPlayerItem(url: Self.audio(item)))
+        if item.category == .podcast {
+            let position = UserDefaults.standard.double(forKey: item.resumeKey)
+            if position > 0 && position < item.duration {
+                player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+            }
         }
         resume()
     }
@@ -125,23 +124,42 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
     }
 
+    private var queueIndex: Int? { queue.firstIndex { $0.id == current?.id } }
+    var hasNext: Bool { queueIndex.map { queue.indices.contains($0 + 1) } ?? false }
+
     func next() {
-        if !queue.isEmpty { queue.removeFirst() }
-        if let next = queue.first { load(next) }
-        else { generation = UUID(); player.pause(); playing = false }
+        if let index = queueIndex, hasNext {
+            load(queue[index + 1])
+        } else {
+            generation = UUID()
+            player.pause()
+            playing = false
+        }
     }
 
-    func delete(_ episode: Episode) {
-        if current?.id == episode.id {
-            generation = UUID(); player.pause(); player.replaceCurrentItem(with: nil)
-            current = nil; playing = false; elapsed = 0
+    func previousSong() {
+        if elapsed < 3, let index = queueIndex, index > 0 {
+            load(queue[index - 1])
+        } else {
+            seek(-elapsed)
         }
-        UserDefaults.standard.removeObject(forKey: "episode.position." + episode.id)
-        queue.removeAll { $0.id == episode.id }
-        let info = Self.folder.appendingPathComponent(episode.id + ".json")
+    }
+
+    func delete(_ item: WatchDownload) {
+        let info = Self.folder.appendingPathComponent(item.id + ".json")
         do {
             try FileManager.default.removeItem(at: info)
-            try? FileManager.default.removeItem(at: audio(episode))
+            if current?.id == item.id {
+                generation = UUID()
+                player.pause()
+                player.replaceCurrentItem(with: nil)
+                current = nil
+                playing = false
+                elapsed = 0
+            }
+            if item.category == .podcast { UserDefaults.standard.removeObject(forKey: item.resumeKey) }
+            queue.removeAll { $0.id == item.id }
+            try? FileManager.default.removeItem(at: Self.audio(item))
             reload()
         } catch { self.error = error.localizedDescription }
     }
@@ -149,24 +167,20 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) { }
 
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
-        guard let metadata = file.metadata, let id = metadata["id"] as? String,
-              id.range(of: "\\A[A-Za-z0-9_-]{11}\\z", options: .regularExpression) != nil,
-              let title = metadata["title"] as? String, let publisher = metadata["publisher"] as? String,
-              let duration = metadata["duration"] as? Double, duration.isFinite, duration > 0 else { return }
-        let name = UUID().uuidString
-        let episode = Episode(id: id, file: name, title: title, publisher: publisher, duration: duration)
-        let info = Self.folder.appendingPathComponent(id + ".json")
-        let audio = Self.folder.appendingPathComponent(name + ".m4a")
+        guard let metadata = file.metadata, let item = WatchDownload(metadata: metadata, file: UUID()) else { return }
+        let info = Self.folder.appendingPathComponent(item.id + ".json")
+        let audio = Self.audio(item)
         do {
             try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-            // Keep the first successfully transferred copy if the sender retries.
-            if FileManager.default.fileExists(atPath: info.path) { return }
+            if let data = try? Data(contentsOf: info),
+               let saved = try? JSONDecoder().decode(WatchDownload.self, from: data),
+               saved.isValid, FileManager.default.fileExists(atPath: Self.audio(saved).path) { return }
             try FileManager.default.moveItem(at: file.fileURL, to: audio)
-            try JSONEncoder().encode(episode).write(to: info, options: .atomic)
+            try JSONEncoder().encode(item).write(to: info, options: .atomic)
             Task { @MainActor in reload() }
         } catch {
             try? FileManager.default.removeItem(at: audio)
-            Task { @MainActor in self.error = "エピソードを保存できませんでした。" }
+            Task { @MainActor in self.error = "Watchに音声を保存できませんでした。" }
         }
     }
 }
@@ -183,22 +197,29 @@ struct UTubeMusicWatchApp: App {
                     if store.current != nil {
                         NavigationLink { player } label: { Label("再生中", systemImage: "waveform") }
                     }
-                    if store.episodes.isEmpty {
-                        Text("iPhoneの番組ページからエピソードを送信").font(.footnote)
+                    if store.downloads.isEmpty {
+                        Text("iPhoneで曲やエピソードの「…」からApple Watchにダウンロードできます。").font(.footnote)
                     }
-                    ForEach(store.episodes) { episode in
-                        NavigationLink {
-                            player.onAppear { if store.current?.id != episode.id { store.start(episode) } }
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(episode.title).lineLimit(2)
-                                Text(episode.publisher).font(.caption2).foregroundStyle(.secondary)
+                    ForEach(WatchMediaKind.allCases, id: \.self) { kind in
+                        let items = store.downloads.filter { $0.category == kind }
+                        if !items.isEmpty {
+                            Section(kind.sectionTitle) {
+                                ForEach(items) { item in
+                                    NavigationLink {
+                                        player.onAppear { if store.current?.id != item.id { store.start(item) } }
+                                    } label: {
+                                        VStack(alignment: .leading) {
+                                            Text(item.title).lineLimit(2)
+                                            Text(item.publisher).font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .swipeActions { Button("削除", role: .destructive) { store.delete(item) } }
+                                }
                             }
                         }
-                        .swipeActions { Button("削除", role: .destructive) { store.delete(episode) } }
                     }
                     if let error = store.error { Text(error).font(.footnote) }
-                }.navigationTitle("エピソード")
+                }.navigationTitle("ダウンロード")
             }
         }
     }
@@ -210,12 +231,22 @@ struct UTubeMusicWatchApp: App {
                 ProgressView(value: min(episode.duration, store.elapsed), total: episode.duration)
             }
             HStack {
-                Button { store.seek(-15) } label: { Image(systemName: "gobackward.15") }.accessibilityLabel("15秒戻る")
+                if store.current?.category == .podcast {
+                    Button { store.seek(-15) } label: { Image(systemName: "gobackward.15") }.accessibilityLabel("15秒戻る")
+                } else {
+                    Button { store.previousSong() } label: { Image(systemName: "backward.end.fill") }.accessibilityLabel("前の曲")
+                }
                 Button { store.toggle() } label: { Image(systemName: store.playing ? "pause.fill" : "play.fill") }
                     .accessibilityLabel(store.playing ? "一時停止" : "再生")
-                Button { store.seek(30) } label: { Image(systemName: "goforward.30") }.accessibilityLabel("30秒進む")
+                if store.current?.category == .podcast {
+                    Button { store.seek(30) } label: { Image(systemName: "goforward.30") }.accessibilityLabel("30秒進む")
+                } else {
+                    Button { store.next() } label: { Image(systemName: "forward.end.fill") }.accessibilityLabel("次の曲").disabled(!store.hasNext)
+                }
             }
-            Button("次のエピソード") { store.next() }.font(.footnote)
+            if store.current?.category == .podcast {
+                Button("次のエピソード") { store.next() }.font(.footnote).disabled(!store.hasNext)
+            }
             if let error = store.error { Text(error).font(.caption2) }
         }.padding(.horizontal, 4)
     }
