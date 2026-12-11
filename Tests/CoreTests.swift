@@ -1,4 +1,5 @@
 import XCTest
+
 @testable import UTubeMusic
 
 final class EmbeddedRuntimeTests: XCTestCase {
@@ -44,6 +45,15 @@ final class QueueTests: XCTestCase {
         q.start(["a"], at: "a", shuffle: true); q.repeatMode = .all
         XCTAssertEqual(q.advance(automatically: true), "a")
         q.append("a"); XCTAssertEqual(q.order, ["a"])
+    }
+    func testScheduleMovesExistingTracksAndRetainsCurrent() {
+        var q = PlaybackQueue()
+        q.start(["a", "b", "c"], at: "b")
+        q.schedule("a", next: true)
+        q.schedule("d", next: false)
+        q.schedule("c", next: false)
+        XCTAssertEqual(q.current, "b")
+        XCTAssertEqual(q.upcoming, ["a", "d", "c"])
     }
     func testRangeValidation() {
         XCTAssertEqual(AudioTransfer.parseRange("bytes 0-99/100")?.total, 100)
@@ -164,5 +174,55 @@ final class LibraryTests: XCTestCase {
         try FileManager.default.removeItem(at: file)
         XCTAssertThrowsError(try SongAddDestination.favorites.add(song, to: store))
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("library.json")), before)
+    }
+}
+
+@MainActor
+final class FollowPersistenceTests: XCTestCase {
+    func testFollowAndRemoteCoverSurviveReloadAndUnfollowKeepsPlaylist() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryStore(root: root)
+        let playlist = try library.createPlaylist("Album")
+        let cover = "https://example.com/cover.jpg"
+        try library.setSourceOrder([], sourceID: "MPREb_album", for: playlist, cover: cover)
+        let source = FollowSource(id: "MPSPPL12345", kind: "podcast", title: "News", subtitle: "", thumbnail: nil)
+        try library.toggleFollow(source)
+        let reloaded = LibraryStore(root: root)
+        XCTAssertEqual(reloaded.follows, [source])
+        reloaded.updatePodcastCover(cover, id: source.id)
+        XCTAssertEqual(LibraryStore(root: root).follows.first?.thumbnail, cover)
+        XCTAssertEqual(LibraryStore(root: root).follows.first?.id, source.id)
+        XCTAssertEqual(reloaded.playlists.first?.cover, cover)
+        try reloaded.toggleFollow(source)
+        let after = LibraryStore(root: root)
+        XCTAssertTrue(after.follows.isEmpty)
+        XCTAssertEqual(after.playlists.first?.id, playlist)
+    }
+}
+
+@MainActor
+final class CollectionDownloadTests: XCTestCase {
+    func testBulkDownloadSelectsOnlyMissingRegisteredAudioAndDeduplicatesJobs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryStore(root: root)
+        let music = MusicService(library: library)
+        let playlist = try library.createPlaylist("Playlist")
+        let online = Song(id: "00000000001", title: "Online", artist: "Artist", duration: 30)
+        let saved = Song(id: "00000000002", title: "Offline", artist: "Artist", duration: 30, fileName: "saved.m4a")
+        try Data([1]).write(to: root.appendingPathComponent("saved.m4a"))
+        try library.addOnline(online, favorite: true, playlistIDs: [playlist])
+        try library.save(saved, playlistIDs: [playlist])
+        let songs = [saved, online, online]
+        XCTAssertEqual(music.pendingDownloads(in: songs).map(\.id), [online.id])
+        music.downloadSavedSongs(songs)
+        music.downloadSavedSongs(songs)
+        defer { music.cancelPending() }
+        XCTAssertEqual(music.jobs.map { $0.song.id }, [online.id])
+        XCTAssertTrue(music.jobs[0].requiresRegistration)
+        XCTAssertTrue(music.jobs[0].playlistIDs.isEmpty)
+        XCTAssertEqual(library.playlists.first?.songIDs, [online.id, saved.id])
+        XCTAssertEqual(library.favorites.map(\.id), [online.id])
     }
 }

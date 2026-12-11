@@ -8,6 +8,7 @@ struct HomeScreenView: View {
     @EnvironmentObject private var player: PlayerStore
     @EnvironmentObject private var music: MusicService
     @ObservedObject var catalog: CatalogStore
+    @State private var episodeMenu: PlayerStore.ContinueEpisode?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
@@ -40,10 +41,16 @@ struct HomeScreenView: View {
                         }.buttonStyle(.plain)
                     }
                 }
+                if let episode = player.continuedEpisode {
+                    SectionTitle(title: "続きから", caption: episode.show)
+                    SongRow(song: episode.song, subtitle: Song.clock(player.episodePosition(episode.song.id)) + " まで再生") {
+                        player.start([episode.song], at: episode.song, source: .podcast(episode.show))
+                    } more: { episodeMenu = episode }
+                }
                 if library.songs.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("好きな曲と、出会う場所。").font(.title2.bold())
-                        Text("曲名で探しても、アルバムをまるごとでも。\n保存した音楽はオフラインで聴けます。")
+                        Text("曲名で探しても、アルバムをまるごとでも。\nダウンロードした音楽はオフラインで聴けます。")
                             .font(.subheadline).foregroundStyle(Palette.secondary).lineSpacing(3)
                         Button { openSearch("") } label: {
                             Label("曲・アルバムを探す", systemImage: "magnifyingglass").font(.subheadline.bold()).padding(.vertical, 12)
@@ -52,7 +59,7 @@ struct HomeScreenView: View {
                         .background(LinearGradient(colors: [Palette.accent.opacity(0.18), Palette.surface], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18))
                 }
                 if !library.songs.isEmpty {
-                    SectionTitle(title: "最近保存した曲", caption: "いつでも、オフラインで")
+                    SectionTitle(title: "最近保存した曲")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 16) {
                             ForEach(Array(library.songs.prefix(10))) { song in
@@ -97,6 +104,11 @@ struct HomeScreenView: View {
                 }.buttonStyle(.plain)
             }.padding(.horizontal, 20).padding(.bottom, 32)
         }.scrollIndicators(.hidden).foregroundStyle(Palette.text).accessibilityIdentifier("home-scroll")
+            .sheet(item: $episodeMenu) { episode in
+                SongActionsSheet(song: episode.song, playFromContext: {
+                    player.start([episode.song], at: episode.song, source: .podcast(episode.show))
+                }, kind: .podcast)
+            }
             .task { if !catalog.loaded { await catalog.home() } }
             .refreshable { await catalog.home() }
     }

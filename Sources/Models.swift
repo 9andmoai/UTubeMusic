@@ -11,9 +11,23 @@ struct Song: Identifiable, Codable, Equatable {
     var bytes: Int64 = 0
     var favorite = false
     var addedAt = Date()
+    var onlineOnly: Bool? = nil
     var audioTimingVersion: Int? = nil
+    var measuredLoudness: Double? = nil
+    var loudnessFileName: String? = nil
+    var sourceLoudnessDB: Double? = nil
+    var introSkipSeconds: Double? = nil
+    var detectedIntroSeconds: Double? = nil
 
-    var sourceURL: String { "https://www.youtube.com/watch?v=\(id)" }
+    var hasYouTubeSource: Bool { id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil }
+
+    func startOffset(duration actual: Double? = nil, automatic: Bool = true) -> Double {
+        guard let value = introSkipSeconds ?? (automatic ? detectedIntroSeconds : nil), value.isFinite, value > 0 else { return 0 }
+        let length = actual ?? duration
+        let limit = length.isFinite && length > 0 ? min(30, max(0, length - 0.5)) : 30
+        return min(value, limit)
+    }
+
     var timeLabel: String { Self.clock(duration) }
     static func clock(_ time: Double) -> String {
         guard time.isFinite, time >= 0 else { return "0:00" }
@@ -29,12 +43,14 @@ struct MusicPlaylist: Identifiable, Codable, Equatable {
     var createdAt = Date()
     var sourceOrder: [String]? = nil
     var sourceID: String? = nil
+    var cover: String? = nil
 }
 
 struct LibrarySnapshot: Codable {
     var version = 1
     var songs: [Song] = []
     var playlists: [MusicPlaylist] = []
+    var follows: [FollowSource]? = nil
 }
 
 enum RepeatMode: String, Codable, CaseIterable {
@@ -89,6 +105,14 @@ struct PlaybackQueue {
         order.removeAll { $0 == id }
         index = min(max(0, index - before), max(0, order.count - 1))
     }
+    mutating func schedule(_ id: String, next: Bool) {
+        guard let active = current, active != id else { return }
+        remove(id)
+        order.insert(id, at: next ? index + 1 : order.count)
+        let originalIndex = original.firstIndex(of: active) ?? index
+        original.insert(id, at: next ? originalIndex + 1 : original.count)
+    }
+
     mutating func append(_ id: String) {
         guard !original.contains(id) else { return }
         original.append(id); order.append(id)
