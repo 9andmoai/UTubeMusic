@@ -48,3 +48,54 @@ struct SearchSuggestions: View {
             }
     }
 }
+
+/// Recent searches kept on this device only.
+@MainActor
+final class SearchHistory: ObservableObject {
+    static let limit = 10
+    @Published private(set) var items: [String]
+    private let defaults: UserDefaults
+    private let key = "recentSearches"
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        items = Array((defaults.stringArray(forKey: "recentSearches") ?? []).prefix(Self.limit))
+    }
+    func add(_ text: String) {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !value.contains("://"), value.count <= 100 else { return }
+        items.removeAll { $0.caseInsensitiveCompare(value) == .orderedSame }
+        items.insert(value, at: 0)
+        items = Array(items.prefix(Self.limit)); save()
+    }
+    func remove(_ text: String) { items.removeAll { $0 == text }; save() }
+    func clear() { items = []; save() }
+    private func save() { defaults.set(items, forKey: key) }
+}
+
+struct SearchHistoryList: View {
+    @ObservedObject var history: SearchHistory
+    let select: (String) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !history.items.isEmpty {
+                HStack {
+                    Text("最近の検索").font(.subheadline.weight(.bold))
+                    Spacer()
+                    TextActionButton("すべて削除", font: .caption) { history.clear() }.foregroundStyle(Palette.secondary)
+                }
+                ForEach(history.items, id: \.self) { value in
+                    HStack(spacing: 0) {
+                        Button { select(value) } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "clock.arrow.circlepath").foregroundStyle(Palette.secondary).frame(width: 22)
+                                Text(value).font(.subheadline).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(value).accessibilityIdentifier("search-history-" + value)
+                        IconButton(symbol: "xmark", label: value + "を履歴から削除", color: Palette.secondary, size: 13) { history.remove(value) }
+                    }
+                }
+            }
+        }.foregroundStyle(Palette.text)
+    }
+}

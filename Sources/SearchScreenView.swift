@@ -12,6 +12,7 @@ final class SearchScreenState: ObservableObject {
     init(suggestionRequest: @escaping ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) }, search: SongSearchStore? = nil) { self.suggestionRequest = suggestionRequest; self.search = search ?? SongSearchStore() }
     let search: SongSearchStore
     let catalog = CatalogStore()
+    let history = SearchHistory()
 }
 
 struct SearchScreenView: View {
@@ -75,6 +76,8 @@ struct SearchScreenView: View {
                         if searchFocused {
                             if searchesFollows {
                                 Text(queryHint + "を入力して検索してください").font(.caption).foregroundStyle(Palette.secondary)
+                            } else if state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !state.history.items.isEmpty {
+                                SearchHistoryList(history: state.history) { state.query = $0; submit() }
                             } else {
                                 SearchSuggestions(query: state.query, request: state.suggestionRequest) { state.query = $0; submit() }
                             }
@@ -124,6 +127,7 @@ struct SearchScreenView: View {
     private func submit() {
         searchFocused = false
         state.submitted = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !searchesFollows { state.history.add(state.submitted) }
         state.generation = UUID()
     }
 }

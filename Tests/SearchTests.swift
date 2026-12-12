@@ -57,4 +57,17 @@ final class SearchTests: XCTestCase {
         XCTAssertNil(CatalogItem.link("https://music.youtube.com.evil.test/playlist?list=PL12345"))
         XCTAssertNil(CatalogItem.link("https://music.youtube.com/watch?v=AbCdEf123_-&list=PL12345"))
     }
+    func testHistoryKeepsRecentUniqueTrimmedAndSkipsLinks() {
+        let defaults = UserDefaults(suiteName: "SearchHistoryTests")!
+        defaults.removePersistentDomain(forName: "SearchHistoryTests")
+        let history = SearchHistory(defaults: defaults)
+        history.add("  YOASOBI "); history.add("Ado"); history.add("yoasobi"); history.add("")
+        history.add("https://music.youtube.com/playlist?list=PL12345")
+        XCTAssertEqual(history.items, ["yoasobi", "Ado"])
+        for index in 0..<15 { history.add("q\(index)") }
+        XCTAssertEqual(history.items.count, SearchHistory.limit); XCTAssertEqual(history.items.first, "q14")
+        XCTAssertEqual(SearchHistory(defaults: defaults).items.count, SearchHistory.limit)
+        history.remove("q14"); XCTAssertFalse(history.items.contains("q14"))
+        history.clear(); XCTAssertTrue(SearchHistory(defaults: defaults).items.isEmpty)
+    }
 }
