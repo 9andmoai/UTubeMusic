@@ -17,26 +17,25 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
 
 ## どれを使うか
 
-| やりたいこと | 入れるファイル | 入れるのに使うもの |
+| やりたいこと | ダウンロードするファイル | 入れるのに使うもの |
 | --- | --- | --- |
-| **iPhoneだけで聴く** | `UTubeMusic-0.4.9-unsigned.ipa` | [普通のSideStore](https://docs.sidestore.io/docs/installation/install) |
-| **Apple Watchでも聴く** | `UTubeMusic-0.4.9-Watch-unsigned.ipa` | [SideStore（Watch対応版）](https://github.com/9andmoai/Fairway#入れ方) |
+| **iPhoneだけで聴く** | [UTubeMusic-0.4.9-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.4.9/UTubeMusic-0.4.9-unsigned.ipa) | [普通のSideStore](https://docs.sidestore.io/docs/installation/install) |
+| **Apple Watchでも聴く** | [UTubeMusic-0.4.9-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.4.9/UTubeMusic-0.4.9-Watch-unsigned.ipa) | [SideStore（Watch対応版）](https://github.com/9andmoai/Fairway#入れ方) |
 
-ファイル（IPA）は、ここでは配布していません。次の手順で、自分のGitHubで無料で作れます。
+変更点とハッシュ値は[0.4.9のRelease](https://github.com/9andmoai/UTubeMusic/releases/tag/v0.4.9)にあります。
 
 ## 入れ方
 
 ### はじめて入れる
 
-1. **コピーを作る。** このページ右上の「Fork」を押します。
-2. **アプリを作る。** コピーした側の「Actions」タブを開き、確認が出たら有効にします。左の「Build personal iPhone app」→「Run workflow」を押すと、15分ほどで終わります。
-3. **ファイルを受け取る。** 終わった実行を開き、下の「Artifacts」から `UTubeMusic-0.4.9-SideStore` をダウンロードして、ZIPを展開します。**1日で消える**ので、早めに保存してください。
-4. **iPhoneに入れる。** SideStoreの「My Apps」→「＋」で、上の表のIPAを選びます。
-5. **7日以内にRefreshする。** 無料アカウントの署名は7日で切れます。「My Apps」でRefreshすると延長できます。
+1. **SideStoreを入れる。** 上の表の「入れるのに使うもの」を、リンク先の手順で入れます。
+2. **アプリをダウンロードする。** iPhoneで、上の表のファイル（IPA）を1つダウンロードします。
+3. **iPhoneに入れる。** SideStoreの「My Apps」→「＋」で、ダウンロードしたIPAを選びます。
+4. **7日以内にRefreshする。** 無料アカウントの署名は7日で切れます。「My Apps」でRefreshすると延長できます。
 
 ### すでに使っている
 
-同じ手順で新しいIPAを作り、「My Apps」→「＋」で今のアプリに上書きします。アプリを削除しなければ、曲とプレイリストは残ります。
+新しいIPAをダウンロードし、「My Apps」→「＋」で今のアプリに上書きします。アプリを削除しなければ、曲とプレイリストは残ります。
 
 ### Apple Watchで聴く
 
@@ -57,7 +56,6 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
 
 | 症状 | 対処 |
 | --- | --- |
-| Artifactsにファイルがない | 1日で消えます。もう一度「Run workflow」で作ってください |
 | 曲を取得できない | YouTube側の仕様や制限で失敗することがあります。ログインが必要なもの、ライブ配信には対応していません |
 | アプリが期限切れで開かない | 削除せずに、SideStoreの「My Apps」でRefreshします |
 | Watchに入らない | [Fairwayの「困ったとき」](https://github.com/9andmoai/Fairway#困ったとき)と同じ方法で直します |
@@ -71,7 +69,7 @@ iOS 17以降のiPhoneと、watchOS 10以降のApple Watchです。画面は日�
 
 ## 開発者向け
 
-- ビルドとテスト：[ios.yml](.github/workflows/ios.yml)。GitHub Actionsで手動実行します（公開リポジトリでだけ動きます）
+- 自分でビルドする：リポジトリをForkし、「Actions」の「Build personal iPhone app」（[ios.yml](.github/workflows/ios.yml)）を手動で実行します。15分ほどで終わり、IPAは「Artifacts」に1日だけ残ります。公開リポジトリでだけ動きます
 - 画面はSwiftUI（[Sources](Sources)、[Watch](Watch)）、曲の検索と取得はPython（[Python](Python)）です
 - 過去の変更・検証の記録：[docs/old](docs/old/README.md)
 - [ライセンス（MIT）](LICENSE) · [使っているソフトのライセンス](THIRD_PARTY_BASE.txt)
@@ -86,20 +84,19 @@ This is an unofficial personal project, not affiliated with YouTube, YouTube Mus
 
 ### Which file to use
 
-| You want | File | Installer |
+| You want | Download | Installer |
 | --- | --- | --- |
-| **iPhone only** | `UTubeMusic-0.4.9-unsigned.ipa` | [Regular SideStore](https://docs.sidestore.io/docs/installation/install) |
-| **iPhone + Apple Watch** | `UTubeMusic-0.4.9-Watch-unsigned.ipa` | [Watch-enabled SideStore](https://github.com/9andmoai/Fairway#first-install) |
+| **iPhone only** | [UTubeMusic-0.4.9-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.4.9/UTubeMusic-0.4.9-unsigned.ipa) | [Regular SideStore](https://docs.sidestore.io/docs/installation/install) |
+| **iPhone + Apple Watch** | [UTubeMusic-0.4.9-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.4.9/UTubeMusic-0.4.9-Watch-unsigned.ipa) | [Watch-enabled SideStore](https://github.com/9andmoai/Fairway#first-install) |
 
 ### Install
 
-Prebuilt IPAs are not distributed here. You can build your own for free on GitHub.
+1. Install the SideStore listed in the table.
+2. On your iPhone, download one IPA from the table.
+3. In SideStore, open My Apps → + and choose the IPA.
+4. Refresh it in My Apps within 7 days. To update later, install the newer IPA over the current app. Do not delete the app, or your library is lost.
 
-1. Fork this repository.
-2. In your fork, open **Actions**, enable workflows if asked, and run **Build personal iPhone app**. It takes about 15 minutes.
-3. Open the finished run and download the `UTubeMusic-0.4.9-SideStore` artifact. It expires after 1 day.
-4. In SideStore, open My Apps → + and choose the IPA from the table.
-5. Refresh it in My Apps within 7 days. To update later, install the newer IPA over the current app. Do not delete the app, or your library is lost.
+You can also build the IPA yourself: fork this repository and run **Build personal iPhone app** in Actions. The artifact expires after 1 day.
 
 To listen on Apple Watch, open the "…" menu of a track or episode, or a playlist, and choose 「Apple Watchにダウンロード」. Once the transfer finishes, the Watch plays it without the iPhone.
 
