@@ -1,41 +1,106 @@
 # UTube Music
 
-Build an offline library of music and podcasts on iPhone. Send a playlist to Apple Watch for a run without your phone.
+音楽やポッドキャストをiPhoneに保存して、電波のないところでも聴けるアプリです。Apple Watchに送れば、iPhoneを置いたまま出かけても聴けます。
+App Storeにはないので、SideStoreを使って、無料のApple Accountで入れます。
 
-[日本語](#日本語) · [Build 0.4.9](https://github.com/9andmoai/UTubeMusic/actions/workflows/ios.yml) · [License](LICENSE)
+[English](#english)
 
-## Listen on iPhone or Apple Watch
+> [!NOTE]
+> 個人が作った非公式のアプリです。YouTube・YouTube Music・Spotifyとは関係ありません。保存する権利や許可のあるコンテンツだけに使ってください。
 
-| On iPhone | On Apple Watch |
+<p>
+  <img src="docs/images/home-0.4.9.png" alt="ホーム画面（0.4.9）" width="190">
+  <img src="docs/images/search-0.4.9.png" alt="検索画面（0.4.9）" width="190">
+  <img src="docs/images/playlist-0.4.9.png" alt="プレイリスト画面。Apple Watchにダウンロードのボタンがある（0.4.9）" width="190">
+  <img src="docs/images/player-0.4.9.png" alt="再生画面（0.4.9）" width="190">
+</p>
+
+## どれを使うか
+
+| やりたいこと | 入れるファイル | 入れるのに使うもの |
+| --- | --- | --- |
+| **iPhoneだけで聴く** | `UTubeMusic-0.4.9-unsigned.ipa` | [普通のSideStore](https://docs.sidestore.io/docs/installation/install) |
+| **Apple Watchでも聴く** | `UTubeMusic-0.4.9-Watch-unsigned.ipa` | [SideStore（Watch対応版）](https://github.com/9andmoai/Fairway#入れ方) |
+
+ファイル（IPA）は、ここでは配布していません。次の手順で、自分のGitHubで無料で作れます。
+
+## 入れ方
+
+### はじめて入れる
+
+1. **コピーを作る。** このページ右上の「Fork」を押します。
+2. **アプリを作る。** コピーした側の「Actions」タブを開き、確認が出たら有効にします。左の「Build personal iPhone app」→「Run workflow」を押すと、15分ほどで終わります。
+3. **ファイルを受け取る。** 終わった実行を開き、下の「Artifacts」から `UTubeMusic-0.4.9-SideStore` をダウンロードして、ZIPを展開します。**1日で消える**ので、早めに保存してください。
+4. **iPhoneに入れる。** SideStoreの「My Apps」→「＋」で、上の表のIPAを選びます。
+5. **7日以内にRefreshする。** 無料アカウントの署名は7日で切れます。「My Apps」でRefreshすると延長できます。
+
+### すでに使っている
+
+同じ手順で新しいIPAを作り、「My Apps」→「＋」で今のアプリに上書きします。アプリを削除しなければ、曲とプレイリストは残ります。
+
+### Apple Watchで聴く
+
+1. iPhoneで、曲やエピソードの「…」かプレイリストを開き、「Apple Watchにダウンロード」を選びます。
+2. 転送が終わったら、Watchだけで再生できます。プレイリストは順番再生とシャッフルを選べます。
+
+送ったプレイリストをiPhoneで編集すると、曲順と足した曲がWatchにも反映されます。
+
+## できること
+
+- 曲・アルバム・プレイリスト・ポッドキャスト・アーティストを探して、そのまま再生する
+- 曲を保存して、オフラインで聴く。プレイリストの一括ダウンロードもできる
+- お気に入りとプレイリストを作り、番組やアーティストをフォローする
+- 再生に合わせて動く歌詞を見る（歌詞がある曲だけ）
+- 冒頭の無音を飛ばす、曲ごとの音量の差を抑える
+
+## 困ったとき
+
+| 症状 | 対処 |
 | --- | --- |
-| Find artists and podcast shows, then follow them in Library. | Listen to transferred tracks and episodes offline. |
-| Save favorites, organize playlists and download missing tracks in bulk. | Play a playlist in order or shuffle it. |
-| Edit a transferred playlist and check sync progress. | Receive the new order and missing tracks when the devices sync. |
+| Artifactsにファイルがない | 1日で消えます。もう一度「Run workflow」で作ってください |
+| 曲を取得できない | YouTube側の仕様や制限で失敗することがあります。ログインが必要なもの、ライブ配信には対応していません |
+| アプリが期限切れで開かない | 削除せずに、SideStoreの「My Apps」でRefreshします |
+| Watchに入らない | [Fairwayの「困ったとき」](https://github.com/9andmoai/Fairway#困ったとき)と同じ方法で直します |
+| リストから外した曲がWatchに残る | そういう作りです。Watchの「ダウンロード」で確認できます |
+| 曲をバックアップしたい | 「ファイル」アプリ →「このiPhone内」→「UTube Music」の `UTubeMusic` フォルダをコピーします |
 
-## Get started
+## 動作環境
 
-1. Fork this repository. In **Actions**, run the [iOS workflow](.github/workflows/ios.yml) on main. Download the **UTubeMusic-0.4.9-SideStore** artifact.
-2. For iPhone alone, install **UTubeMusic-0.4.9-unsigned.ipa**. For both devices, install **UTubeMusic-0.4.9-Watch-unsigned.ipa** using the [Watch-enabled SideStore build](https://github.com/9andmoai/Fairway#installing-on-apple-watch).
-3. Open a track or episode menu or a playlist on iPhone. Choose the Apple Watch download option and wait for the transfer to finish before going offline.
+iOS 17以降のiPhoneと、watchOS 10以降のApple Watchです。画面は日本語です。
+0.4.9はiPhoneシミュレーターでの自動テストに通っています。実機で確かめたのは一部の機能だけです。
 
-Removing a track from a playlist leaves its audio on the watch. Check Downloads on the watch to see what is available offline.
+## 開発者向け
 
-This independent project is unaffiliated with YouTube, YouTube Music or Spotify. Only save content you have permission to download.
+- ビルドとテスト：[ios.yml](.github/workflows/ios.yml)。GitHub Actionsで手動実行します（公開リポジトリでだけ動きます）
+- 画面はSwiftUI（[Sources](Sources)、[Watch](Watch)）、曲の検索と取得はPython（[Python](Python)）です
+- 過去の変更・検証の記録：[docs/old](docs/old/README.md)
+- [ライセンス（MIT）](LICENSE) · [使っているソフトのライセンス](THIRD_PARTY_BASE.txt)
 
 ---
 
-## 日本語
+## English
 
-音楽やポッドキャストをiPhoneに保存して、オフラインで楽しめるアプリです。プレイリストをApple Watchに転送すれば、iPhoneを置いて出かけられます。
+UTube Music saves music and podcasts on your iPhone for offline listening, and sends them to Apple Watch so you can leave the phone at home. It is not on the App Store: you install it with SideStore and a free Apple Account. The UI is in Japanese.
 
-### 0.4.9 の導入手順
+This is an unofficial personal project, not affiliated with YouTube, YouTube Music or Spotify. Only save content you have the right or permission to download.
 
-1. リポジトリをフォークし、Actionsで main の[iOSビルド](.github/workflows/ios.yml)を実行します。成果物 **UTubeMusic-0.4.9-SideStore** を取得します。
-2. iPhoneだけなら **UTubeMusic-0.4.9-unsigned.ipa**、Watchも使う場合は[Watch対応SideStore](https://github.com/9andmoai/Fairway#日本語)で **UTubeMusic-0.4.9-Watch-unsigned.ipa** を導入します。
-3. 曲やエピソードの「…」またはプレイリストから「Apple Watchにダウンロード」を選びます。転送状況を確認し、完了後にWatchで順番再生やシャッフル再生を楽しめます。
+### Which file to use
 
-iPhoneで転送済みのリストを編集すると、曲順と未保存の追加曲が同期されます。リストから外した曲の音声はWatchに残ります。
+| You want | File | Installer |
+| --- | --- | --- |
+| **iPhone only** | `UTubeMusic-0.4.9-unsigned.ipa` | [Regular SideStore](https://docs.sidestore.io/docs/installation/install) |
+| **iPhone + Apple Watch** | `UTubeMusic-0.4.9-Watch-unsigned.ipa` | [Watch-enabled SideStore](https://github.com/9andmoai/Fairway#first-install) |
 
-[過去の変更履歴・バックアップ・検証記録](HISTORY.ja.md) · [旧版の導入メモ](INSTALL_IPHONE.md)
+### Install
 
-YouTube・YouTube Music・Spotifyの公式アプリではありません。保存が許可されたコンテンツに限って利用してください。
+Prebuilt IPAs are not distributed here. You can build your own for free on GitHub.
+
+1. Fork this repository.
+2. In your fork, open **Actions**, enable workflows if asked, and run **Build personal iPhone app**. It takes about 15 minutes.
+3. Open the finished run and download the `UTubeMusic-0.4.9-SideStore` artifact. It expires after 1 day.
+4. In SideStore, open My Apps → + and choose the IPA from the table.
+5. Refresh it in My Apps within 7 days. To update later, install the newer IPA over the current app. Do not delete the app, or your library is lost.
+
+To listen on Apple Watch, open the "…" menu of a track or episode, or a playlist, and choose 「Apple Watchにダウンロード」. Once the transfer finishes, the Watch plays it without the iPhone.
+
+Requires iOS 17 or later, and watchOS 10 or later for the Watch app. Version 0.4.9 passes the automated tests on the iPhone simulator; only some features have been checked on a real device. Licensed under [MIT](LICENSE).

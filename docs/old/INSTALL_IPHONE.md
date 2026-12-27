@@ -18,7 +18,7 @@ SideStoreで UTubeMusic-0.4.1-unsigned.ipa を上書きします。Apple Watch�
 - Watchへも入れる場合はFairwayで実機確認済みのWatch対応改修版SideStoreで `UTubeMusic-0.4.0-Watch-unsigned.ipa` を選びます。Watchの登録・ペアリングはFairwayでの設定を使います。
 - iPhoneで番組を開き、エピソード行のWatchアイコンから「エピソードを送る」を選びます。受信後、Watchの「エピソード」から再生します。
 
-[FairwayのWatch導入手順](https://github.com/iwamoto0414yuuki-droid/Fairway/blob/cc13860/docs/watch-sideloading/REUSE_GUIDE.md)
+[FairwayのWatch導入手順](https://github.com/9andmoai/Fairway/blob/cc13860/docs/watch-sideloading/REUSE_GUIDE.md)
 
 # 0.3.11：公開プレイリスト・アルバムの再生
 
