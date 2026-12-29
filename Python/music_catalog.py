@@ -101,6 +101,26 @@ def item(value):
             "thumbnail": thumbnail(value)}
 
 
+def chart_section(api):
+    """Official YouTube Music charts (Japan and global) as playlist shelf items. Best effort."""
+    values, seen = [], set()
+    wanted = (("JP", ("人気のミュージック ビデオ トップ 100", "デイリー トップ")), ("ZZ", ("世界で人気", "デイリー トップ")))
+    for country, keywords in wanted:
+        try:
+            rows = api.get_charts(country).get("videos") or []
+        except Exception:
+            continue
+        rows = sorted(rows, key=lambda r: next((i for i, k in enumerate(keywords) if k in (r.get("title") or "")), 99))
+        for raw in rows:
+            if not any(k in (raw.get("title") or "") for k in keywords):
+                continue
+            entry = item({"playlistId": raw.get("playlistId"), "title": raw.get("title"), "author": "YouTube Music",
+                          "thumbnails": raw.get("thumbnails")})
+            if entry and entry["id"] not in seen:
+                values.append(entry); seen.add(entry["id"])
+    return {"id": "charts", "title": "ランキング", "items": values} if values else None
+
+
 def collection_ref(value):
     if not isinstance(value, str):
         raise ValueError("プレイリストのリンクを確認してください。")
@@ -311,6 +331,8 @@ def dispatch(request):
         if op == "home":
             sections = []
             seen = set()
+            if chart := chart_section(api):
+                sections.append(chart); seen.update(e["id"] for e in chart["items"])
             for index, row in enumerate(api.get_home(limit=6)):
                 values = []
                 for raw in row.get("contents", []):
