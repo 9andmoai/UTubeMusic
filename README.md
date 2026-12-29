@@ -71,6 +71,7 @@ iOS 17以降のiPhoneと、watchOS 10以降のApple Watchです。画面は日�
 
 - 自分でビルドする：リポジトリをForkし、「Actions」の「Build personal iPhone app」（[ios.yml](.github/workflows/ios.yml)）を手動で実行します。15分ほどで終わり、IPAは「Artifacts」に1日だけ残ります。公開リポジトリでだけ動きます
 - 画面はSwiftUI（[Sources](Sources)、[Watch](Watch)）、曲の検索と取得はPython（[Python](Python)）です
+- 直したことと、これからの目標：[docs/ROADMAP.md](docs/ROADMAP.md)
 - 過去の変更・検証の記録：[docs/old](docs/old/README.md)
 - [ライセンス（MIT）](LICENSE) · [使っているソフトのライセンス](THIRD_PARTY_BASE.txt)
 
