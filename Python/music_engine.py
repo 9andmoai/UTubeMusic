@@ -6,20 +6,44 @@ WebKit challenge support is experimental and must be tested on an actual iPhone.
 import json
 import math
 import re
+import threading
 import urllib.parse
 
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+BOT_CHECK = "YouTubeが、この通信からの自動アクセスを一時的に止めています。しばらく待つか、Wi-Fiとモバイル通信を切り替えて再試行してください。"
+_setup = threading.Lock()
+_session = None  # Used only from the serial stream worker in Swift.
+
+
+def client(options):
+    """Create one downloader at a time: yt-dlp registers its plugins during the first one."""
+    with _setup:
+        from yt_dlp import YoutubeDL
+        return YoutubeDL(options)
 
 
 def webkit_selftest():
     from yt_dlp_plugins.webkit_jsi.lib.easy import WKJSE_Factory, WKJSE_Webview
     from yt_dlp_plugins.webkit_jsi.lib.logging import DefaultLoggerImpl
+    from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
+    from types import SimpleNamespace
+    import yt_dlp_ejs.yt.solver as solver
     messages = []
     with WKJSE_Factory(DefaultLoggerImpl()) as send, WKJSE_Webview(send) as webview:
         webview.on_script_log(messages.append)
         webview.execute_js("console.log(6 * 7)")
     if not any(message.get("argsArr") == [42] for message in messages):
         raise RuntimeError("Embedded WebKit did not return the expected JavaScript result")
+    # Load the pinned challenge solver too. It must start in WebKit and reject this fake player itself.
+    scripts = SimpleNamespace(_lib_script=SimpleNamespace(code=solver.lib()), _core_script=SimpleNamespace(code=solver.core()))
+    problem = "the solver accepted a fake player"
+    with WKJSE_Factory(DefaultLoggerImpl()) as send, WKJSE_Webview(send) as webview:
+        try:
+            webview.execute_js(EJSBaseJCP._construct_stdin(scripts, "var a=1;", False, []))
+        except Exception as error:
+            problem = "" if "unexpected structure" in repr(error) else repr(error)[:300]
+    if problem:
+        raise RuntimeError("Challenge solver did not load in WebKit: " + problem)
 
 
 def video_id(value):
@@ -65,7 +89,9 @@ def select_audio(info):
                and f.get("protocol") == "https" and f.get("url") and not f.get("has_drm")]
     if not formats:
         raise ValueError("iPhoneで保存できるAAC音声が見つかりません。取得元の制限や仕様変更の可能性があります。")
-    selected = max(formats, key=lambda f: f.get("abr") or f.get("tbr") or 0)
+    # Dubbed tracks and DRC versions share the original's bitrate. Keep the original language and dynamics.
+    selected = max(formats, key=lambda f: (-1 if f.get("language_preference") is None else f["language_preference"],
+                                           "drc" not in str(f.get("format_id")).lower(), f.get("abr") or f.get("tbr") or 0))
     url = selected["url"]
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or not (parsed.hostname or "").endswith(".googlevideo.com"):
@@ -110,13 +136,15 @@ def preview_window(info):
     return {"preview_start": start, "preview_end": end, "preview_kind": kind}
 
 
-def resolve_playback(ydl, ident, allow_official_audio):
+def resolve_playback(ydl, ident, allow_official_audio, describe=lambda info: {}):
     url = "https://www.youtube.com/watch?v="
+    def audio(info):
+        return {**select_audio(info), **describe(info)}
     if not allow_official_audio:
-        return select_audio(ydl.extract_info(url + ident, download=False))
+        return audio(ydl.extract_info(url + ident, download=False))
     from yt_dlp.utils import DownloadError
     try:
-        return select_audio(ydl.extract_info(url + ident, download=False))
+        return audio(ydl.extract_info(url + ident, download=False))
     except DownloadError as error:
         # Generic sign-in, region restrictions and network errors do not establish
         # that this is the age gate. Match only an explicit age requirement.
@@ -129,11 +157,61 @@ def resolve_playback(ydl, ident, allow_official_audio):
         if alternate:
             info = ydl.extract_info(url + alternate, download=False)
             if info.get("id") == alternate and (info.get("age_limit") or 0) == 0:
-                return {**select_audio(info), "audio_source_id": alternate}
+                return {**audio(info), "audio_source_id": alternate}
     except Exception:
         # Treat catalog failures and unavailable alternatives as an unresolved age gate.
         pass
     raise ValueError("この動画はYouTubeで年齢確認が必要です。再生できる同じ曲の公式音源が見つかりませんでした。")
+
+
+def reaches_the_end(ydl, audio):
+    """YouTube can serve the first megabyte and refuse the rest. Ask for the last two bytes before playing."""
+    size = audio["bytes"]
+    if size < 2:
+        return True
+    from yt_dlp.networking import Request
+    from yt_dlp.networking.exceptions import HTTPError
+    try:
+        ydl.urlopen(Request(audio["url"], headers={**audio["headers"], "Range": f"bytes={size - 2}-{size - 1}"},
+                            extensions={"timeout": 6})).close()
+    except HTTPError as error:
+        return error.status != 403
+    except Exception:
+        pass  # A slow connection says nothing about the URL.
+    return True
+
+
+def end_session():
+    global _session
+    if _session is not None:
+        ydl, _session = _session, None
+        try:
+            ydl.close()
+        except Exception:
+            pass
+
+
+def resolve(options, ident, allow_official_audio, describe):
+    """Measured in December 2026: about 27% of visitors were refused after the first megabyte.
+
+    The choice belongs to the visitor and does not change, so keep a visitor that receives whole
+    songs and replace one that does not. This also makes fewer requests than a new visitor per song.
+    """
+    global _session
+    for attempt in range(5):
+        if _session is None:
+            _session = client(options)
+        try:
+            audio = resolve_playback(_session, ident, allow_official_audio, describe)
+            if reaches_the_end(_session, audio):
+                return audio
+        except ValueError:
+            raise  # About the song, not the visitor.
+        except Exception:
+            end_session()
+            raise
+        end_session()
+    return audio
 
 
 def dispatch(request_json):
@@ -143,7 +221,6 @@ def dispatch(request_json):
             import music_catalog
             return json.dumps(music_catalog.dispatch(request), ensure_ascii=False)
         import certifi
-        from yt_dlp import YoutubeDL
         options = {"quiet": True, "no_warnings": True, "skip_download": True,
                    "cachedir": False, "noplaylist": True, "socket_timeout": 25,
                    "retries": 1, "extractor_retries": 1, "nocheckcertificate": False,
@@ -156,7 +233,7 @@ def dispatch(request_json):
             import ctypes
             from ytmusicapi import YTMusic
             YTMusic(language="ja", location="JP")  # Constructor must work offline inside iOS.
-            with YoutubeDL(options):
+            with client(options):
                 pass
             import sys
             # Let yt-dlp load providers once; a premature direct import double-registers them.
@@ -185,7 +262,7 @@ def dispatch(request_json):
                 # consumes YouTube continuations, not an artificial first-20 limit.
                 options["playliststart"] = offset + 1
                 options["playlistend"] = offset + page_size + 1
-            with YoutubeDL(options) as ydl:
+            with client(options) as ydl:
                 data = ydl.extract_info("https://www.youtube.com/watch?v=" + ident if ident else f"ytsearch{offset + page_size + 1}:" + query + " 音楽", download=False)
             entries = list(data.get("entries", [])) if data.get("_type") in ("playlist", "multi_video") else [data]
             has_more = not ident and len(entries) > page_size and offset + page_size < 1000
@@ -206,12 +283,10 @@ def dispatch(request_json):
                                "next_offset": offset + consumed}, ensure_ascii=False)
         if op in ("resolve", "preview"):
             ident = video_id(str(request.get("id", "")))
-            with YoutubeDL(options) as ydl:
-                if op == "preview":
-                    info = ydl.extract_info("https://www.youtube.com/watch?v=" + ident, download=False)
-                    result = {"ok": True, **select_audio(info), **preview_window(info)}
-                else:
-                    result = {"ok": True, **resolve_playback(ydl, ident, request.get("allow_official_audio") == "1")}
+            # The only client that currently serves whole songs without a login or a JavaScript challenge.
+            options["extractor_args"] = {"youtube": {"player_client": ["visionos"]}}
+            result = {"ok": True, **resolve(options, ident, request.get("allow_official_audio") == "1",
+                                            preview_window if op == "preview" else lambda info: {})}
             import music_catalog
             source = result.get("audio_source_id", ident)
             result.update(music_catalog.playback_metadata(source, result.get("audio_format_id")))
@@ -222,5 +297,5 @@ def dispatch(request_json):
         if isinstance(locals().get("request"), dict) and request.get("op") == "selftest":
             message = type(exc).__name__ + ": " + str(exc)
         else:
-            message = str(exc) if isinstance(exc, ValueError) else "取得元から曲を読み込めませんでした。通信を確認して再試行してください。取得制限や仕様変更が原因の場合もあります。"
+            message = str(exc) if isinstance(exc, ValueError) else BOT_CHECK if "not a bot" in str(exc) else "取得元から曲を読み込めませんでした。通信を確認して再試行してください。取得制限や仕様変更が原因の場合もあります。"
         return json.dumps({"ok": False, "error": message}, ensure_ascii=False)

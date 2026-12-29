@@ -88,7 +88,10 @@ struct AddSongsView: View {
                         .focused($focused).font(.subheadline).autocorrectionDisabled().textInputAutocapitalization(.never)
                         .submitLabel(.search).onSubmit(submit)
                     if !query.isEmpty {
-                        IconButton(symbol: "xmark.circle.fill", label: "検索をクリア", color: Palette.secondary, size: 17) { query = ""; submit() }
+                        IconButton(symbol: "xmark.circle.fill", label: "検索をクリア", color: Palette.secondary, size: 17) {
+                            query = ""
+                            if !focused { submit() }
+                        }
                     }
                 }.padding(.leading, 14).padding(.trailing, 4).frame(minHeight: 52)
                     .background(Palette.raised, in: RoundedRectangle(cornerRadius: 13))

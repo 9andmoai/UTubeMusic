@@ -10,10 +10,14 @@ struct DownloadRemovalReport {
 
 @MainActor
 final class LibraryStore: ObservableObject {
-    @Published private(set) var songs: [Song] = []
+    @Published private(set) var songs: [Song] = [] { didSet { places = nil } }
+    private var places: [String: Int]?
     @Published private(set) var playlists: [MusicPlaylist] = []
     @Published private(set) var follows: [FollowSource] = []
-    @Published var message: String?
+    /// Problems stay on screen until closed. inform() shows a result for a few seconds.
+    @Published var message: String? { didSet { notice = false } }
+    private(set) var notice = false
+    func inform(_ text: String) { message = text; notice = true }
     @Published private(set) var recoveryNeeded = false
     let watchPlaylistsDidChange = PassthroughSubject<Void, Never>()
     let root: URL
@@ -44,7 +48,10 @@ final class LibraryStore: ObservableObject {
     }
     var favorites: [Song] { songs.filter(\.favorite) }
     var totalBytes: Int64 { songs.reduce(0) { $0 + $1.bytes } }
-    func song(_ id: String) -> Song? { songs.first { $0.id == id } }
+    func song(_ id: String) -> Song? {
+        if places == nil { places = Dictionary(songs.indices.map { (songs[$0].id, $0) }, uniquingKeysWith: { first, _ in first }) }
+        return places?[id].map { songs[$0] }
+    }
     func songs(in playlist: MusicPlaylist) -> [Song] { playlist.songIDs.compactMap(song) }
     func file(_ name: String?) -> URL? {
         guard let name, !name.isEmpty, name == (name as NSString).lastPathComponent, !name.contains("\\"), name != ".", name != ".." else { return nil }
@@ -137,6 +144,33 @@ final class LibraryStore: ObservableObject {
         value.favorite = value.favorite || favorite
         try save(value, playlistIDs: playlistIDs)
     }
+    /// Register a whole list with a single write of the index.
+    func addOnline(_ list: [Song], favorite: Bool, playlistID: UUID) throws {
+        guard !list.isEmpty else { return }
+        try commit {
+            var updated = songs, added: [Song] = [], seen = Set<String>()
+            let places = Dictionary(updated.indices.map { (updated[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+            for song in list where seen.insert(song.id).inserted {
+                var value = places[song.id].map { updated[$0] } ?? song
+                if !isAvailable(value) { value.onlineOnly = true }
+                value.favorite = value.favorite || favorite
+                if let place = places[song.id] { updated[place] = value } else { added.append(value) }
+            }
+            songs = added.reversed() + updated
+            guard let i = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
+            let members = Set(playlists[i].songIDs)
+            playlists[i].songIDs += list.map(\.id).filter { seen.remove($0) != nil && !members.contains($0) }
+            sortBySource(i)
+        }
+    }
+    private func sortBySource(_ i: Int) {
+        guard let order = playlists[i].sourceOrder else { return }
+        let rank = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+        playlists[i].songIDs = playlists[i].songIDs.enumerated().sorted {
+            let left = rank[$0.element] ?? Int.max, right = rank[$1.element] ?? Int.max
+            return left == right ? $0.offset < $1.offset : left < right
+        }.map(\.element)
+    }
     func save(_ song: Song, playlistID: UUID?) throws {
         try save(song, playlistIDs: Set(playlistID.map { [$0] } ?? []))
     }
@@ -151,13 +185,7 @@ final class LibraryStore: ObservableObject {
             } else { songs.insert(song, at: 0) }
             for i in playlists.indices where playlistIDs.contains(playlists[i].id) {
                 if !playlists[i].songIDs.contains(song.id) { playlists[i].songIDs.append(song.id) }
-                if let order = playlists[i].sourceOrder {
-                    let rank = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
-                    playlists[i].songIDs = playlists[i].songIDs.enumerated().sorted {
-                        let left = rank[$0.element] ?? Int.max, right = rank[$1.element] ?? Int.max
-                        return left == right ? $0.offset < $1.offset : left < right
-                    }.map(\.element)
-                }
+                sortBySource(i)
             }
         }
     }

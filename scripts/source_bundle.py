@@ -1,6 +1,7 @@
 """Reviewable source-only ZIP. Explicit allowlist; never includes local media or credentials."""
 from pathlib import Path
 import hashlib
+import re
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +13,8 @@ EXTENSIONS = {".swift", ".m", ".h", ".py", ".yml", ".lock", ".html", ".mjs", ".s
 def main():
     build = ROOT / "build"
     build.mkdir(exist_ok=True)
-    output = build / "UTubeMusic-0.4.9-source.zip"
+    version = re.search(r"MARKETING_VERSION: '([^']+)'", (ROOT / "project.yml").read_text())[1]
+    output = build / f"UTubeMusic-{version}-source.zip"
     paths = []
     candidates = [ROOT / name for name in ROOT_FILES]
     for folder in ALLOWED:

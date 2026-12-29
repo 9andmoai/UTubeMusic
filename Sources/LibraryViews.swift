@@ -184,7 +184,9 @@ struct LibraryView: View {
                 Button("\(pendingRemoval.count)曲のダウンロードだけ削除", role: .destructive) { removeSelectedDownloads() }
             }
             .alert("ダウンロード削除の結果", isPresented: $showResult) { Button("OK", role: .cancel) {} } message: { Text(resultText) }
-            .sheet(item: $selected) { SongActionsSheet(song: $0) }
+            .sheet(item: $selected) { song in
+                SongActionsSheet(song: song, playFromContext: { player.start(visibleSongs, at: song) })
+            }
             .alert("新しいプレイリスト", isPresented: $newPlaylist) {
                 TextField("プレイリスト名", text: $name)
                 Button("キャンセル", role: .cancel) {}
@@ -263,7 +265,9 @@ struct CollectionView: View {
             }.padding(20)
         }.background(Palette.background).foregroundStyle(Palette.text)
             .toolbar(.visible, for: .navigationBar).toolbarBackground(Palette.background, for: .navigationBar)
-            .sheet(item: $selected) { SongActionsSheet(song: $0) }
+            .sheet(item: $selected) { song in
+                SongActionsSheet(song: song, playFromContext: { player.start(songs, at: song) })
+            }
     }
 }
 
@@ -325,7 +329,9 @@ struct PlaylistDetailView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) { EditButton() }
             }
-            .sheet(item: $selected) { SongActionsSheet(song: $0) }
+            .sheet(item: $selected) { song in
+                SongActionsSheet(song: song, playFromContext: { player.start(songs, at: song) })
+            }
             .alert("プレイリスト名", isPresented: $rename) {
                 TextField("名前", text: $newName)
                 Button("キャンセル", role: .cancel) {}

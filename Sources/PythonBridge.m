@@ -3,9 +3,9 @@
 
 @implementation MusicPythonBridge
 + (NSString *)call:(NSString *)request resourcePath:(NSString *)path error:(NSError **)error {
-    // Called exclusively from PythonService's serial worker, never from the UI thread.
+    // Called from PythonService's two serial workers, never from the UI thread. The first call starts Python.
     static BOOL initialized = NO;
-    if (!initialized) {
+    @synchronized (self) { if (!initialized) {
         PyPreConfig preconfig;
         PyPreConfig_InitIsolatedConfig(&preconfig);
         preconfig.utf8_mode = 1;
@@ -32,7 +32,7 @@
         Py_DECREF(app);
         initialized = YES;
         PyEval_SaveThread();
-    }
+    } }
     PyGILState_STATE state = PyGILState_Ensure();
     PyObject *module = PyImport_ImportModule("music_engine");
     PyObject *function = module ? PyObject_GetAttrString(module, "dispatch") : NULL;

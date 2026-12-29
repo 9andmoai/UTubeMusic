@@ -16,11 +16,21 @@ enum PlaybackSource: Equatable {
     }
 }
 
+/// The position changes twice a second. Only the small views that show it observe this object.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published fileprivate(set) var elapsed: Double = 0
+}
+
 @MainActor
 final class PlayerStore: ObservableObject {
     @Published private(set) var current: Song?
     @Published private(set) var playing = false
-    @Published private(set) var elapsed: Double = 0
+    let clock = PlaybackClock()
+    private(set) var elapsed: Double {
+        get { clock.elapsed }
+        set { if clock.elapsed != newValue { clock.elapsed = newValue } }
+    }
     @Published private(set) var duration: Double = 0
     @Published private(set) var queue = PlaybackQueue()
     @Published private(set) var playbackSource = PlaybackSource.library
@@ -32,9 +42,13 @@ final class PlayerStore: ObservableObject {
             UserDefaults.standard.set(normalizeVolume, forKey: "normalizeVolume")
             player.volume = normalizeVolume ? normalizedVolume : 1
             preview.normalizationEnabled = normalizeVolume
-            if normalizeVolume, let current, library.isAvailable(current), current.loudnessFileName != current.fileName {
-                let position = elapsed, resume = playing
-                load(current, autoplay: resume); seek(position)
+            if !normalizeVolume, preparingVolume {
+                volumeTask?.cancel(); preparingVolume = false
+                if playAfterVolume { play() }
+            } else if normalizeVolume, !preparingVolume, let current, let item = player.currentItem, item !== onlineItem,
+                      library.isAvailable(current), current.loudnessFileName != current.fileName, let url = library.file(current.fileName) {
+                // Keep playing while measuring; only the volume changes when the result arrives.
+                measureVolume(current, url: url, item: item)
             }
         }
     }
@@ -55,7 +69,11 @@ final class PlayerStore: ObservableObject {
     private var playAfterStart = false
     private var startSeekGeneration = UUID()
     var preparingStartPosition: Bool { seekingStart || waitingForStartReadiness }
-    var playbackButtonSymbol: String { playing || resolvingOnline || buffering ? "pause.fill" : "play.fill" }
+    /// Playing now, or starting as soon as the current preparation finishes.
+    private var intendsToPlay: Bool {
+        wantsPlayback || resolvingOnline || playAfterStart || (preparingIntro && playAfterIntro) || (preparingVolume && playAfterVolume)
+    }
+    var playbackButtonSymbol: String { playing || intendsToPlay ? "pause.fill" : "play.fill" }
     var playbackButtonLabel: String { playbackButtonSymbol == "pause.fill" ? "一時停止" : "再生" }
     @Published private(set) var alternateAudioID: String?
     private var alternateIntroOffset: Double?
@@ -74,6 +92,22 @@ final class PlayerStore: ObservableObject {
     private var playbackWatch: Task<Void, Never>?
     private var progress = PlaybackProgress()
     private var recoveryAttempts = 0
+    private var stableTicks = 0
+    private var startedAutomatically = false
+    private var skippedFailures = 0
+    private weak var failedItem: AVPlayerItem?
+    private var pendingSeek: (token: UUID, deadline: TimeInterval)?
+    private var transition = UIBackgroundTaskIdentifier.invalid
+    private struct ReadyStream {
+        let response: EngineResponse
+        let resolvedAt = Date()
+        var intro: Double?
+        var introChecked = false
+    }
+    private var readyStreams: [String: ReadyStream] = [:]
+    private var preparing: (key: String, task: Task<ReadyStream?, Never>)?
+    private var reported: (id: String, duration: Double, moving: Bool, elapsed: Double, at: TimeInterval)?
+    private var artworkTask: Task<Void, Never>?
     private var onlineItem: AVPlayerItem?
     private var sourceAudioDuration: Double?
     private var onlineDurationObservation: NSKeyValueObservation?
@@ -89,7 +123,7 @@ final class PlayerStore: ObservableObject {
     private var artwork: MPMediaItemArtwork?
     lazy var preview = PreviewController(suspendMain: { [weak self] in
         guard let self else { return false }
-        let resume = self.playing; self.pauseMain(); return resume
+        let resume = self.intendsToPlay; self.pause(); return resume
     }, resumeMain: { [weak self] in self?.play() }, onError: { [weak self] message in self?.error = message })
 
     func togglePreview(_ song: Song) {
@@ -111,12 +145,9 @@ final class PlayerStore: ObservableObject {
         do { try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) }
         catch { self.error = error.localizedDescription }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
-                if time.seconds.isFinite { self.elapsed = max(0, time.seconds) }
-                self.playing = self.player.rate > 0
-                self.checkpoint()
-                self.updateNowPlaying()
+                self.tick(time.seconds)
             }
         }
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
@@ -132,7 +163,7 @@ final class PlayerStore: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if type == AVAudioSession.InterruptionType.began.rawValue {
-                    self.resumeAfterInterruption = self.playing; self.pause()
+                    self.resumeAfterInterruption = self.intendsToPlay; self.pause()
                 } else if self.resumeAfterInterruption && AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) {
                     self.play()
                 }
@@ -148,7 +179,7 @@ final class PlayerStore: ObservableObject {
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             Task { @MainActor in
                 guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
-                self.pause(); self.error = "この曲を最後まで再生できませんでした。再保存を試してください。"
+                self.handleFailure("この曲を最後まで再生できませんでした。再保存を試してください。")
             }
         })
         configureCommands()
@@ -193,7 +224,9 @@ final class PlayerStore: ObservableObject {
         preview.stop(resume: false)
         guard let current else { return }
         if resolvingOnline { return }
-        if player.currentItem == nil, current.onlineOnly == true { load(current); return }
+        guard let playable = player.currentItem, playable !== failedItem else {
+            error = nil; load(current, resumeAt: startPosition); return
+        }
         if preparingIntro { playAfterIntro = true; return }
         if preparingVolume { playAfterVolume = true; return }
         if seekingStart { playAfterStart = true; return }
@@ -220,14 +253,55 @@ final class PlayerStore: ObservableObject {
             }
             needsStartPosition = false
         }
-        if duration > 0 && elapsed >= duration - 0.005 { seek(currentStartOffset) }
+        if duration > 0 && elapsed >= duration - 0.005 {
+            seek(currentStartOffset)
+            if needsStartPosition { play(); return }
+        }
         do {
             try AVAudioSession.sharedInstance().setActive(true)
-            wantsPlayback = true; finishedItem = nil
-            player.play(); playing = true; startPlaybackWatch(); updateNowPlaying()
-        } catch { self.error = error.localizedDescription }
+            wantsPlayback = true; playAfterStart = false; finishedItem = nil
+            player.play(); setPlaying(true); startPlaybackWatch(); updateNowPlaying()
+        } catch { pauseMain(); self.error = error.localizedDescription }
     }
-    private func pauseMain() { wantsPlayback = false; buffering = false; playbackWatch?.cancel(); playbackWatch = nil; progress.reset(); playAfterIntro = false; playAfterStart = false; playAfterVolume = false; player.pause(); playing = false; updateNowPlaying() }
+    private func pauseMain() {
+        wantsPlayback = false; setBuffering(false); playbackWatch?.cancel(); playbackWatch = nil; progress.reset()
+        playAfterIntro = false; playAfterStart = false; playAfterVolume = false
+        player.pause(); setPlaying(false); endTransition(); updateNowPlaying()
+    }
+    // Publishing an unchanged value would redraw every screen that shows the player.
+    private func setPlaying(_ value: Bool) { if playing != value { playing = value } }
+    private func setBuffering(_ value: Bool) { if buffering != value { buffering = value } }
+    private func setDuration(_ value: Double) {
+        if duration != value { duration = value }
+        if current != nil, current?.duration != value { current?.duration = value }
+    }
+    private func tick(_ seconds: Double) {
+        if let pendingSeek, ProcessInfo.processInfo.systemUptime > pendingSeek.deadline { self.pendingSeek = nil }
+        if seconds.isFinite, !needsStartPosition, !seekingStart, pendingSeek == nil { elapsed = max(0, seconds) }
+        setPlaying(player.rate > 0)
+        checkpoint()
+        if player.timeControlStatus == .playing {
+            endTransition(); skippedFailures = 0; stableTicks += 1
+            if stableTicks == 60 { recoveryAttempts = 0 } // 30 seconds without trouble.
+        } else { stableTicks = 0 }
+        prepareNext()
+        refreshNowPlaying()
+    }
+    /// iOS suspends the app soon after sound stops. Ask for time to start the next song in the background.
+    private func beginTransition() {
+        guard transition == .invalid else { return }
+        transition = UIApplication.shared.beginBackgroundTask(withName: "Start the next song") { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.endTransition()
+            }
+        }
+    }
+    private func endTransition() {
+        guard transition != .invalid else { return }
+        let finished = transition; transition = .invalid
+        UIApplication.shared.endBackgroundTask(finished)
+    }
     func pause() {
         streamGeneration = UUID()
         streamTask?.cancel()
@@ -237,28 +311,41 @@ final class PlayerStore: ObservableObject {
         pauseMain()
     }
     func toggle() {
-        if resolvingOnline || buffering { pause(); return }
-        if preparingIntro { playAfterIntro ? pause() : play(); return }
-        if seekingStart || waitingForStartReadiness { playAfterStart ? pause() : play(); return }
-        if preparingVolume { playAfterVolume ? pause() : play(); return }
         if preview.song != nil { preview.stop(resume: false) }
-        else { playing ? pause() : play() }
+        else { playing || intendsToPlay ? pause() : play() }
     }
     func seek(_ seconds: Double) {
         preview.stop(resume: false)
         guard seconds.isFinite else { return }
+        let resume = playAfterStart
         resetStartPreparation(); progress.reset(); finishedItem = nil
         elapsed = min(max(0, seconds), max(0, duration))
-        player.seek(to: CMTime(seconds: elapsed, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        if let item = player.currentItem, item.status == .readyToPlay {
+            let token = UUID()
+            pendingSeek = (token, ProcessInfo.processInfo.systemUptime + 10)
+            player.seek(to: CMTime(seconds: elapsed, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                Task { @MainActor in if let self, self.pendingSeek?.token == token { self.pendingSeek = nil } }
+            }
+            if resume { play() }
+        } else {
+            // Nothing to move yet. Start from this position once the audio is ready.
+            resumePosition = elapsed; needsStartPosition = true
+            if resume || wantsPlayback {
+                wantsPlayback = false; playbackWatch?.cancel(); playbackWatch = nil
+                player.pause(); play()
+            }
+        }
         updateNowPlaying()
     }
+    /// Where to continue after loading the current song again. nil means its usual starting point.
+    private var startPosition: Double? { needsStartPosition ? resumePosition : elapsed }
     func next(automatically: Bool = false) {
         preview.stop(resume: false)
         // Skip missing files, without recursion or an infinite repeat loop.
         var inspected = Set<String>()
         while let id = queue.advance(automatically: automatically) {
             guard inspected.insert(id).inserted else { break }
-            if let song = queuedSong(id), library.isPlayable(song) { load(song); return }
+            if let song = queuedSong(id), library.isPlayable(song) { load(song, automatic: automatically); return }
         }
         pause()
         if automatically { seek(duration) }
@@ -266,9 +353,15 @@ final class PlayerStore: ObservableObject {
     func previous() {
         preview.stop(resume: false)
         let offset = currentStartOffset
-        if elapsed > offset + 3 { seek(offset); return }
+        if elapsed > offset + 3 || queue.index == 0 { seek(offset); return }
         if let id = queue.previous(), let song = queuedSong(id), library.isPlayable(song) { load(song) }
         else { seek(offset) }
+    }
+    /// Play a song further down the queue now.
+    func jump(to id: String) {
+        guard queue.upcoming.contains(id), let song = queuedSong(id), library.isPlayable(song) else { return }
+        preview.stop(resume: false)
+        queue.jump(to: id); load(song)
     }
     func toggleShuffle() { queue.toggleShuffle() }
     func toggleRepeat() { queue.repeatMode = queue.repeatMode.next }
@@ -288,6 +381,7 @@ final class PlayerStore: ObservableObject {
         guard case let .podcast(show) = playbackSource, let current, playing,
               !needsStartPosition, !seekingStart, elapsed.isFinite, elapsed >= 1,
               abs(episodePosition(current.id) - elapsed) >= 3 else { return }
+        objectWillChange.send() // Lists show this saved position.
         UserDefaults.standard.removeObject(forKey: "episode.finished." + current.id)
         UserDefaults.standard.set(elapsed, forKey: "episode.position." + current.id)
         if continuedEpisode?.song.id != current.id {
@@ -307,21 +401,19 @@ final class PlayerStore: ObservableObject {
         queue.schedule(song.id, next: next)
     }
     func remove(_ id: String) {
-        let wasCurrent = current?.id == id
+        let wasCurrent = current?.id == id, resume = intendsToPlay
         catalogSongs.removeValue(forKey: id)
         queue.remove(id)
         if wasCurrent {
-            introTask?.cancel(); preparingIntro = false; resetStartPreparation(); pause(); volumeTask?.cancel(); preparingVolume = false; player.replaceCurrentItem(with: nil); current = nil; elapsed = 0; duration = 0
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-            if let next = queue.current, let song = queuedSong(next), library.isPlayable(song) { load(song) }
+            introTask?.cancel(); preparingIntro = false; resetStartPreparation(); pause(); volumeTask?.cancel(); preparingVolume = false; artworkTask?.cancel(); player.replaceCurrentItem(with: nil); current = nil; elapsed = 0; duration = 0
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; reported = nil
+            if let next = queue.current, let song = queuedSong(next), library.isPlayable(song) { load(song, autoplay: resume) }
         }
     }
     func refreshAfterAudioRepair() {
-        guard let current, let updated = library.song(current.id),
+        guard let current, let updated = library.song(current.id), library.isAvailable(updated),
               updated.fileName != current.fileName || updated.duration != current.duration else { return }
-        let position = elapsed, wasPlaying = playing
-        load(updated, autoplay: wasPlaying)
-        seek(min(position, updated.duration))
+        load(updated, autoplay: intendsToPlay, resumeAt: startPosition.map { min($0, updated.duration) })
     }
     func releaseRemovedDownload(_ id: String) {
         if preview.song?.id == id { preview.stop(resume: current?.id != id) }
@@ -332,7 +424,7 @@ final class PlayerStore: ObservableObject {
         player.replaceCurrentItem(with: nil)
         alternateAudioID = nil; alternateIntroOffset = nil
         current = library.song(id)
-        elapsed = 0; duration = current?.duration ?? 0
+        elapsed = 0; duration = current?.duration ?? 0; needsStartPosition = true
         updateNowPlaying()
         // Keep queue position, shuffle order and repeat mode. The next play
         // resolves the online audio instead of continuing an unlinked local file.
@@ -343,12 +435,16 @@ final class PlayerStore: ObservableObject {
         if playAfterStart { play() }
     }
     private func resetStartPreparation() {
-        resumePosition = nil; startSeekGeneration = UUID(); waitingForStartReadiness = false; seekingStart = false; playAfterStart = false; needsStartPosition = false
+        resumePosition = nil; startSeekGeneration = UUID(); waitingForStartReadiness = false; seekingStart = false; playAfterStart = false; needsStartPosition = false; pendingSeek = nil
     }
-    private func load(_ song: Song, autoplay: Bool = true, resumeAt: Double? = nil, recovering: Bool = false) {
-        playbackWatch?.cancel(); playbackWatch = nil; wantsPlayback = false; buffering = false; progress.reset()
-        onlineItem = nil; onlineDurationObservation = nil; sourceAudioDuration = nil; finishedItem = nil
-        if !recovering { recoveryAttempts = 0 }
+    private func load(_ song: Song, autoplay: Bool = true, resumeAt: Double? = nil, recovering: Bool = false, automatic: Bool = false) {
+        if autoplay { beginTransition() }
+        playbackWatch?.cancel(); playbackWatch = nil; wantsPlayback = false; setBuffering(false); progress.reset()
+        onlineItem = nil; onlineDurationObservation = nil; sourceAudioDuration = nil; finishedItem = nil; stableTicks = 0
+        if !recovering {
+            recoveryAttempts = 0; startedAutomatically = automatic
+            if !automatic { skippedFailures = 0 }
+        }
         preview.stop(resume: false)
         let song = queuedSong(song.id) ?? song
         alternateAudioID = nil; alternateIntroOffset = nil
@@ -360,14 +456,15 @@ final class PlayerStore: ObservableObject {
         volumeTask?.cancel(); preparingVolume = false; playAfterVolume = false
         normalizedVolume = 1; player.volume = 1
         if !library.isAvailable(song), song.onlineOnly == true {
-            loadOnline(song, autoplay: autoplay); return
+            loadOnline(song, autoplay: autoplay, recovering: recovering); return
         }
-        guard let url = library.file(song.fileName), library.isAvailable(song) else { error = "音声ファイルが見つかりません。"; return }
+        preparing?.task.cancel(); preparing = nil
+        guard let url = library.file(song.fileName), library.isAvailable(song) else { pause(); error = "音声ファイルが見つかりません。"; return }
         statusObservation = nil
         durationTask?.cancel()
         player.pause()
         let item = AVPlayerItem(url: url)
-        current = song; elapsed = 0; duration = song.duration
+        current = song; elapsed = resumePosition ?? 0; duration = song.duration
         if song.audioTimingVersion == 1, duration.isFinite, duration > 0 {
             item.forwardPlaybackEndTime = CMTime(seconds: duration, preferredTimescale: 44100)
         } else {
@@ -376,8 +473,7 @@ final class PlayerStore: ObservableObject {
                     let timing = try await AudioTiming.read(url)
                     try Task.checkCancellation()
                     guard let self, let item, self.player.currentItem === item, self.current?.id == song.id else { return }
-                    self.duration = timing.duration
-                    self.current?.duration = timing.duration
+                    self.setDuration(timing.duration)
                     item.forwardPlaybackEndTime = CMTime(seconds: timing.duration, preferredTimescale: 44100)
                     if let fileName = song.fileName {
                         do { try self.library.updateAudioDuration(song.id, expectedFileName: fileName,
@@ -392,21 +488,18 @@ final class PlayerStore: ObservableObject {
                 }
             }
         }
-        artwork = nil
-        if let url = library.file(song.artworkName), let image = UIImage(contentsOfFile: url.path) {
-            artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-        }
+        loadArtwork(song)
         player.replaceCurrentItem(with: item)
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let failed = item.status == .failed
             let detail = item.error?.localizedDescription
             Task { @MainActor in
                 guard let self, self.player.currentItem === item else { return }
-                if failed { self.pause(); self.error = detail ?? "この曲を再生できません。" }
+                if failed { self.handleFailure(detail ?? "この曲を再生できません。") }
                 else if item.status == .readyToPlay { self.finishStartReadiness() }
             }
         }
-        playing = false
+        setPlaying(false)
         if !playbackSource.isPodcast, autoSkipIntro, song.introSkipSeconds == nil, song.detectedIntroSeconds == nil {
             preparingIntro = true; playAfterIntro = autoplay
             introTask = Task { [weak self, weak item] in
@@ -419,54 +512,167 @@ final class PlayerStore: ObservableObject {
         }
         if normalizeVolume, song.loudnessFileName != song.fileName {
             preparingVolume = true; playAfterVolume = autoplay
-            volumeTask = Task { [weak self, weak item] in
-                let lufs: Double?, measured: Bool
-                do { lufs = try await Loudness.read(url); measured = true }
-                catch { lufs = nil; measured = false }
-                guard !Task.isCancelled, let self, let item, self.player.currentItem === item else { return }
-                self.normalizedVolume = Loudness.volume(lufs: lufs)
-                self.player.volume = self.normalizeVolume ? self.normalizedVolume : 1
-                if measured, let name = song.fileName { try? self.library.cacheLoudness(song.id, fileName: name, lufs: lufs) }
-                self.preparingVolume = false
-                if self.playAfterVolume { self.play() }
-                self.checkpoint()
-                self.updateNowPlaying()
-            }
+            measureVolume(song, url: url, item: item)
         } else {
             normalizedVolume = Loudness.volume(lufs: song.measuredLoudness)
             player.volume = normalizeVolume ? normalizedVolume : 1
             if autoplay { play() } else { updateNowPlaying() }
         }
     }
-    private func loadOnline(_ song: Song, autoplay: Bool) {
+    private func measureVolume(_ song: Song, url: URL, item: AVPlayerItem) {
+        volumeTask?.cancel()
+        volumeTask = Task { [weak self, weak item] in
+            let lufs: Double?, measured: Bool
+            do { lufs = try await Loudness.read(url); measured = true }
+            catch { lufs = nil; measured = false }
+            guard !Task.isCancelled, let self, let item, self.player.currentItem === item else { return }
+            self.normalizedVolume = Loudness.volume(lufs: lufs)
+            self.player.volume = self.normalizeVolume ? self.normalizedVolume : 1
+            if measured, let name = song.fileName {
+                try? self.library.cacheLoudness(song.id, fileName: name, lufs: lufs)
+                self.current?.measuredLoudness = lufs; self.current?.loudnessFileName = name
+            }
+            guard self.preparingVolume else { return }
+            self.preparingVolume = false
+            if self.playAfterVolume { self.play() }
+            self.checkpoint()
+            self.updateNowPlaying()
+        }
+    }
+    private func loadArtwork(_ song: Song) {
+        artworkTask?.cancel(); artwork = nil
+        if let url = library.file(song.artworkName), let image = UIImage(contentsOfFile: url.path) {
+            artwork = Self.mediaArtwork(image); return
+        }
+        guard let url = song.thumbnail.flatMap(URL.init(string:)) else { return }
+        artworkTask = Task { [weak self] in
+            guard let data = await ArtworkCache.shared.data(for: url), let image = UIImage(data: data),
+                  !Task.isCancelled, let self, self.current?.id == song.id else { return }
+            self.artwork = Self.mediaArtwork(image)
+            self.updateNowPlaying()
+        }
+    }
+    // The system asks for the image on its own thread.
+    nonisolated private static func mediaArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+
+    // MARK: Online streams
+
+    private static func streamURL(_ response: EngineResponse) -> URL? {
+        guard let text = response.url, let url = URL(string: text), url.scheme == "https",
+              url.host?.hasSuffix(".googlevideo.com") == true else { return nil }
+        return url
+    }
+    private static func streamRequest(_ id: String, podcast: Bool) -> [String: String] {
+        ["op": "resolve", "id": id, "allow_official_audio": podcast ? "0" : "1"]
+    }
+    private func streamKey(_ id: String, podcast: Bool) -> String { (podcast ? "podcast " : "music ") + id }
+    private func readyStream(_ key: String) -> ReadyStream? {
+        // Links last about six hours but stop working when the connection changes. Recovery then asks for a new one.
+        guard let ready = readyStreams[key], (0..<3600).contains(Date().timeIntervalSince(ready.resolvedAt)) else { return nil }
+        return ready
+    }
+    private func keep(_ ready: ReadyStream, for key: String) {
+        readyStreams[key] = ready
+        if readyStreams.count > 4, let oldest = readyStreams.min(by: { $0.value.resolvedAt < $1.value.resolvedAt }) {
+            readyStreams[oldest.key] = nil
+        }
+    }
+    private func needsIntro(_ song: Song, podcast: Bool, response: EngineResponse) -> Bool {
+        !podcast && autoSkipIntro &&
+            (response.audio_source_id != nil || (song.introSkipSeconds == nil && song.detectedIntroSeconds == nil))
+    }
+    private func findIntro(_ ready: ReadyStream, song: Song, url: URL) async -> ReadyStream {
+        guard !ready.introChecked else { return ready }
+        var ready = ready
+        let source = (ready.response.audio_source_id ?? song.id) as NSString
+        if let cached = recentIntroOffsets.object(forKey: source) {
+            ready.intro = cached.doubleValue
+        } else {
+            ready.intro = await introProbe(url, ready.response.headers ?? [:])
+            if let value = ready.intro, value.isFinite, (0...8).contains(value) {
+                recentIntroOffsets.setObject(NSNumber(value: value), forKey: source)
+            }
+        }
+        ready.introChecked = true
+        return ready
+    }
+    /// Look up the next song during the last minute of this one, so it can start without a gap.
+    private func prepareNext() {
+        guard wantsPlayback, !resolvingOnline, duration > 0, duration - elapsed <= 60,
+              let id = queue.upNext, let song = queuedSong(id), !library.isAvailable(song), song.onlineOnly == true else { return }
+        let podcast = (queueSources[id] ?? playbackSource).isPodcast, key = streamKey(id, podcast: podcast)
+        guard preparing?.key != key, readyStream(key) == nil else { return }
+        preparing?.task.cancel()
+        let task = Task<ReadyStream?, Never> { [weak self, request] in
+            guard let response = try? await request(Self.streamRequest(id, podcast: podcast)), !Task.isCancelled,
+                  let self, let url = Self.streamURL(response) else { return nil }
+            var ready = ReadyStream(response: response)
+            if self.needsIntro(song, podcast: podcast, response: response) {
+                ready = await self.findIntro(ready, song: song, url: url)
+            }
+            guard !Task.isCancelled else { return nil }
+            self.keep(ready, for: key)
+            return ready
+        }
+        preparing = (key, task)
+    }
+    private func handleFailure(_ message: String) {
+        // play() loads a failed song again, so a paused song that lost its connection needs no message.
+        failedItem = player.currentItem
+        guard let current, intendsToPlay else { return }
+        let online = onlineItem != nil && player.currentItem === onlineItem
+        if online, recoveryAttempts == 0 {
+            recoveryAttempts += 1
+            load(current, resumeAt: startPosition, recovering: true)
+        } else {
+            stopAfterFailure(online ? "オンライン再生に失敗しました。通信を確認して再生し直してください。" : message)
+        }
+    }
+    /// One broken song must not end the music. Give up after three in a row.
+    private func stopAfterFailure(_ message: String) {
+        if startedAutomatically, skippedFailures < 3, queue.repeatMode != .one, let current, let next = queue.upNext, next != current.id {
+            skippedFailures += 1
+            error = "「\(current.title)」を再生できなかったため、次の曲へ進みました。"
+            self.next(automatically: true)
+        } else {
+            pause(); error = message
+        }
+    }
+    private func loadOnline(_ song: Song, autoplay: Bool, recovering: Bool) {
         let token = streamGeneration
+        let podcast = playbackSource.isPodcast, key = streamKey(song.id, podcast: podcast)
         durationTask?.cancel(); statusObservation = nil
         player.pause(); player.replaceCurrentItem(with: nil)
-        current = song; elapsed = 0; duration = song.duration; playing = false
-        artwork = nil; resolvingOnline = true; updateNowPlaying()
+        current = song; elapsed = resumePosition ?? 0; duration = song.duration; setPlaying(false)
+        loadArtwork(song)
+        if recovering { readyStreams.removeAll() }
+        let prepared = !recovering && preparing?.key == key ? preparing?.task : nil
+        if prepared == nil { preparing?.task.cancel() }
+        preparing = nil
+        // play() looks up the audio when the listener asks for it.
+        guard autoplay else { updateNowPlaying(); return }
+        resolvingOnline = true; updateNowPlaying()
         streamTask = Task { [weak self] in
             do {
                 guard let self else { return }
-                let allowOfficialAudio = self.playbackSource.isPodcast ? "0" : "1"
-                let response = try await self.request(["op": "resolve", "id": song.id, "allow_official_audio": allowOfficialAudio])
+                var found = self.readyStream(key)
+                if found == nil, let prepared { found = await prepared.value; try Task.checkCancellation() }
+                if found == nil { found = ReadyStream(response: try await self.request(Self.streamRequest(song.id, podcast: podcast))) }
+                guard var ready = found, let url = Self.streamURL(ready.response) else { throw AppFailure("音声の取得先を確認できません。") }
+                self.keep(ready, for: key)
                 try Task.checkCancellation()
                 guard self.streamGeneration == token else { return }
-                guard let text = response.url, let url = URL(string: text), url.scheme == "https",
-                      url.host?.hasSuffix(".googlevideo.com") == true else { throw AppFailure("音声の取得先を確認できません。") }
+                let response = ready.response
                 let alternate = response.audio_source_id
                 let usesAlternate = alternate != nil
-                if !self.playbackSource.isPodcast, self.autoSkipIntro, usesAlternate || (song.introSkipSeconds == nil && song.detectedIntroSeconds == nil) {
+                if self.needsIntro(song, podcast: podcast, response: response) {
                     self.preparingIntro = true
-                    let source = (alternate ?? song.id) as NSString
-                    let result: Double?
-                    if let cached = self.recentIntroOffsets.object(forKey: source) {
-                        result = cached.doubleValue
-                    } else {
-                        result = await self.introProbe(url, response.headers ?? [:])
-                    }
+                    ready = await self.findIntro(ready, song: song, url: url)
                     guard !Task.isCancelled, self.streamGeneration == token else { return }
-                    if let result, result.isFinite, (0...8).contains(result) {
-                        self.recentIntroOffsets.setObject(NSNumber(value: result), forKey: source)
+                    self.keep(ready, for: key)
+                    if let result = ready.intro, result.isFinite, (0...8).contains(result) {
                         if usesAlternate {
                             self.alternateIntroOffset = result
                         } else {
@@ -503,7 +709,7 @@ final class PlayerStore: ObservableObject {
                 self.statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
                     Task { @MainActor in
                         guard let self, self.player.currentItem === item else { return }
-                        if item.status == .failed { self.pause(); self.error = "オンライン再生に失敗しました。通信を確認して再生し直してください。" }
+                        if item.status == .failed { self.handleFailure("") }
                         else if item.status == .readyToPlay {
                             self.refreshOnlineTiming(item)
                             self.finishStartReadiness()
@@ -512,10 +718,11 @@ final class PlayerStore: ObservableObject {
                 }
                 self.refreshOnlineTiming(item)
                 self.resolvingOnline = false
-                if autoplay { self.play() }
+                self.play()
             } catch is CancellationError {} catch {
                 guard let self, self.streamGeneration == token else { return }
-                self.resolvingOnline = false; self.playing = false; self.error = error.localizedDescription
+                self.resolvingOnline = false; self.preparingIntro = false
+                self.stopAfterFailure(error.localizedDescription)
             }
         }
     }
@@ -523,7 +730,7 @@ final class PlayerStore: ObservableObject {
         guard item === player.currentItem, item === onlineItem else { return }
         let media = OnlineTiming.valid(item.duration.seconds)
         if let end = OnlineTiming.endpoint(stream: sourceAudioDuration, media: media) {
-            duration = end; current?.duration = end
+            setDuration(end)
         }
         // Retain the prior DASH header repair only when AAC-format timing provides
         // an independent bound and the container is demonstrably longer.
@@ -533,7 +740,7 @@ final class PlayerStore: ObservableObject {
         }()
         let target = bound.map { CMTime(seconds: $0, preferredTimescale: 44100) } ?? .invalid
         if CMTimeCompare(item.forwardPlaybackEndTime, target) != 0 { item.forwardPlaybackEndTime = target }
-        updateNowPlaying()
+        refreshNowPlaying()
     }
     private func finishPlayback(_ item: AVPlayerItem) {
         guard item === player.currentItem, finishedItem !== item, wantsPlayback, preview.song == nil else { return }
@@ -554,7 +761,8 @@ final class PlayerStore: ObservableObject {
                 do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
                 guard let self, let item, self.player.currentItem === item, self.wantsPlayback else { return }
                 if item === self.onlineItem { self.refreshOnlineTiming(item) }
-                self.buffering = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                self.setBuffering(self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+                if self.buffering { self.beginTransition() }
                 let endpoint = item === self.onlineItem ? OnlineTiming.endpoint(stream: self.sourceAudioDuration, media: item.duration.seconds) : OnlineTiming.valid(self.duration)
                 let action = self.progress.observe(position: item.currentTime().seconds, endpoint: endpoint,
                     now: ProcessInfo.processInfo.systemUptime,
@@ -569,19 +777,28 @@ final class PlayerStore: ObservableObject {
                     self.load(song, resumeAt: position, recovering: true); return
                 case .failed:
                     guard item === self.onlineItem else { continue }
-                    self.pause(); self.error = "オンライン再生が進まないため停止しました。通信を確認して再生し直してください。"; return
+                    self.stopAfterFailure("オンライン再生が進まないため停止しました。通信を確認して再生し直してください。"); return
                 case .none: break
                 }
             }
         }
     }
+    /// The lock screen advances the position itself. Report again only when it would be wrong.
+    private func refreshNowPlaying() {
+        guard let current, let reported else { updateNowPlaying(); return }
+        let expected = reported.elapsed + (reported.moving ? ProcessInfo.processInfo.systemUptime - reported.at : 0)
+        if reported.id != current.id || reported.moving != (playing && !buffering) ||
+            abs(reported.duration - duration) > 0.01 || abs(expected - elapsed) > 1 { updateNowPlaying() }
+    }
     private func updateNowPlaying() {
         guard let current else { return }
+        let moving = playing && !buffering
+        reported = (current.id, duration, moving, elapsed, ProcessInfo.processInfo.systemUptime)
         var info: [String: Any] = [MPMediaItemPropertyTitle: current.title,
                                   MPMediaItemPropertyArtist: current.artist,
                                   MPMediaItemPropertyPlaybackDuration: duration,
                                   MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-                                  MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+                                  MPNowPlayingInfoPropertyPlaybackRate: moving ? 1.0 : 0.0,
                                   MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue]
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

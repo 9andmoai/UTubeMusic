@@ -44,10 +44,10 @@ final class CatalogStore: ObservableObject {
     private var kind = "playlists"
     private let request: ([String: String]) async throws -> EngineResponse
     init(request: @escaping ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) }) { self.request = request }
-    func home() async {
+    func home(refresh: Bool = false) async {
         guard !loading else { return }
         loading = true; error = nil
-        do { sections = try await request(["op": "home"]).sections ?? [] }
+        do { sections = try await request(refresh ? ["op": "home", "refresh": "1"] : ["op": "home"]).sections ?? [] }
         catch { self.error = error.localizedDescription }
         loaded = true; loading = false
     }

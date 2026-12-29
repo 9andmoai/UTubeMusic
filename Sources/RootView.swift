@@ -1,5 +1,15 @@
 import SwiftUI
 
+private struct MiniProgress: View {
+    @ObservedObject var clock: PlaybackClock
+    let duration: Double
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle().fill(Palette.accent).frame(width: geo.size.width * min(1, max(0, clock.elapsed / max(1, duration))))
+        }.frame(height: 2).background(.white.opacity(0.08))
+    }
+}
+
 @MainActor
 struct RootView: View {
     @EnvironmentObject private var library: LibraryStore
@@ -79,9 +89,7 @@ struct RootView: View {
                         IconButton(symbol: library.song(song.id)?.favorite == true ? "heart.fill" : "heart", label: "お気に入りを切り替え", color: library.song(song.id)?.favorite == true ? Palette.accent : Palette.text, size: 19) { library.toggleFavorite(song) }
                         IconButton(symbol: player.playbackButtonSymbol, label: player.playbackButtonLabel) { player.toggle() }
                     }.padding(.horizontal, 9).padding(.vertical, 7)
-                    GeometryReader { geo in
-                        Rectangle().fill(Palette.accent).frame(width: geo.size.width * min(1, max(0, player.elapsed / max(1, player.duration))))
-                    }.frame(height: 2).background(.white.opacity(0.08))
+                    MiniProgress(clock: player.clock, duration: player.duration)
                 }.background(Palette.raised, in: RoundedRectangle(cornerRadius: 11)).clipShape(RoundedRectangle(cornerRadius: 11)).padding(.horizontal, 8).padding(.bottom, 6)
             }
             HStack(spacing: 0) {

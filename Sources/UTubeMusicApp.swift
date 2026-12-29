@@ -20,7 +20,7 @@ struct UTubeMusicApp: App {
                 .preferredColorScheme(.dark).tint(Palette.accent)
                 .task { WatchDownloadTransfer.shared.activate(library: library) }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { WatchDownloadTransfer.shared.retryPlaylistUpdates() }
+                    if phase == .active { music.resume(); WatchDownloadTransfer.shared.retryPlaylistUpdates() }
                 }
         }
     }

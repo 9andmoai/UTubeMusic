@@ -85,7 +85,9 @@ def thumbnail(value):
 def names(value):
     if isinstance(value, str):
         return value
-    return " / ".join(v.get("name", "") for v in (value or []) if isinstance(v, dict))
+    if isinstance(value, dict):
+        value = [value]
+    return " / ".join(v["name"] for v in (value or []) if isinstance(v, dict) and v.get("name"))
 
 
 def item(value):
@@ -331,7 +333,11 @@ def dispatch(request):
         if op == "home":
             sections = []
             seen = set()
-            if chart := chart_section(api):
+            request_page = session.request
+            session.request = partial(request_page, timeout=8)  # Charts are extra; do not hold up the rest of Home.
+            chart = chart_section(api)
+            session.request = request_page
+            if chart:
                 sections.append(chart); seen.update(e["id"] for e in chart["items"])
             for index, row in enumerate(api.get_home(limit=6)):
                 values = []

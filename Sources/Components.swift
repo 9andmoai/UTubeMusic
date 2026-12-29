@@ -50,6 +50,19 @@ struct PrimaryButton: View {
         }.buttonStyle(.plain)
     }
 }
+/// Saved covers are read from disk once. Each file has its own name and never changes.
+@MainActor
+enum SavedArtwork {
+    private static let recent: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>(); cache.countLimit = 60; return cache
+    }()
+    static func image(_ url: URL) -> UIImage? {
+        if let image = recent.object(forKey: url.path as NSString) { return image }
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        recent.setObject(image, forKey: url.path as NSString)
+        return image
+    }
+}
 struct SongArtwork: View {
     let song: Song?
     var size: CGFloat = 56
@@ -57,7 +70,7 @@ struct SongArtwork: View {
     @EnvironmentObject private var library: LibraryStore
     var body: some View {
         Group {
-            if let url = library.file(song?.artworkName), let image = UIImage(contentsOfFile: url.path) {
+            if let url = library.file(song?.artworkName), let image = SavedArtwork.image(url) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let thumbnail = song?.thumbnail, let url = URL(string: thumbnail) {
                 ArtworkImage(url: url) { placeholder }
@@ -185,6 +198,11 @@ struct AppFeedback: ViewModifier {
                     .shadow(color: .black.opacity(0.3), radius: 20, y: 8).padding(12)
                     .accessibilityElement(children: .contain)
             }
+        }
+        .task(id: library.message) {
+            guard library.notice, let message = library.message else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            if library.message == message { library.message = nil }
         }
     }
 }

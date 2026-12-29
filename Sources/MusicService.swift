@@ -51,6 +51,8 @@ final class PythonService {
     }
 
     private let worker = DispatchQueue(label: "local.utubemusic.python", qos: .userInitiated)
+    // Starting a song must not wait behind Home, search or lyrics. Each queue stays serial.
+    private let streamWorker = DispatchQueue(label: "local.utubemusic.python.stream", qos: .userInitiated)
     private let cache = NSCache<NSData, CachedResponse>()
     private let call: (String) throws -> String
     private let now: () -> TimeInterval
@@ -65,24 +67,28 @@ final class PythonService {
         cache.totalCostLimit = 8 * 1024 * 1024
     }
 
+    /// Add "refresh": "1" to replace a cached answer with a new one.
     func request(_ values: [String: String]) async throws -> EngineResponse {
+        var values = values
+        let refresh = values.removeValue(forKey: "refresh") != nil, op = values["op"] ?? ""
         let data = try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
         let key = data as NSData
         let lifetime: TimeInterval
-        switch values["op"] {
+        switch op {
         case "suggestions", "search", "catalog_search", "follow_search": lifetime = 180
         case "home", "collection", "cover", "podcast_cover": lifetime = 900
         case "lyrics": lifetime = 3600
         default: lifetime = 0
         }
-        let skipIfCancelled = values["op"] == "suggestions" || values["op"] == "lyrics"
+        let skipIfCancelled = ["suggestions", "lyrics", "resolve", "preview", "cover", "podcast_cover"].contains(op)
+        let queue = ["resolve", "preview", "selftest"].contains(op) ? streamWorker : worker
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                worker.async {
+                queue.async {
                     do {
                         if skipIfCancelled, cancelled.withLock({ $0 }) { throw CancellationError() }
-                        if lifetime > 0, let cached = self.cache.object(forKey: key), cached.expires > self.now() {
+                        if lifetime > 0, !refresh, let cached = self.cache.object(forKey: key), cached.expires > self.now() {
                             continuation.resume(returning: cached.response)
                             return
                         }
@@ -91,7 +97,7 @@ final class PythonService {
                         guard response.ok else { throw AppFailure(response.error ?? "曲を取得できませんでした。") }
                         // Stream URLs and their headers expire and must be resolved afresh.
                         if lifetime > 0, response.url == nil, response.headers == nil {
-                            let ttl = values["op"] == "lyrics" && response.lyrics == nil ? 180 : lifetime
+                            let ttl = op == "lyrics" && response.lyrics == nil ? 180 : lifetime
                             self.cache.setObject(CachedResponse(response, expires: self.now() + ttl),
                                                  forKey: key, cost: data.count + output.utf8.count)
                         }
@@ -122,6 +128,9 @@ final class MusicService: ObservableObject {
     @Published private(set) var repairing = false
     @Published private(set) var repairProgress: String?
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var interrupted: Set<UUID> = []
+    private var suspended = false
+    private var background = UIBackgroundTaskIdentifier.invalid
     private let engine = PythonService.shared
     let library: LibraryStore
     init(library: LibraryStore) { self.library = library }
@@ -132,7 +141,7 @@ final class MusicService: ObservableObject {
                 var updated = existing
                 updated.favorite = favorite || existing.favorite
                 try library.save(updated, playlistIDs: playlistIDs)
-                library.message = "保存済みの曲に選択した追加先を反映しました。"
+                library.inform("保存済みの曲に選択した追加先を反映しました。")
             } catch { library.message = error.localizedDescription }
             return
         }
@@ -140,7 +149,7 @@ final class MusicService: ObservableObject {
         if let index = jobs.firstIndex(where: { $0.song.id == song.id && !$0.finished && $0.error == nil }) {
             jobs[index].playlistIDs.formUnion(playlistIDs)
             jobs[index].song.favorite = jobs[index].song.favorite || favorite
-            library.message = "保存中の曲に、選んだ追加先を反映しました。"; return
+            library.inform("保存中の曲に、選んだ追加先を反映しました。"); return
         }
         let id = UUID()
         var song = song; song.favorite = favorite
@@ -167,14 +176,30 @@ final class MusicService: ObservableObject {
     }
 
     func cancel(_ id: UUID) {
+        interrupted.remove(id)
         if let task = tasks[id] { task.cancel() }
         else { update(id) { $0.error = "保存をキャンセルしました" } }
     }
     func cancelPending() {
         for job in jobs where !job.finished && job.error == nil { cancel(job.id) }
     }
+    /// iOS ends the time for work in the background. Return the song to the queue and continue in resume().
+    private func interrupt(_ id: UUID) {
+        suspended = true
+        if let task = tasks[id] { interrupted.insert(id); task.cancel() }
+        endBackground()
+    }
+    func resume() {
+        guard suspended else { return }
+        suspended = false; scheduleNext()
+    }
+    private func endBackground() {
+        guard background != .invalid else { return }
+        let finished = background; background = .invalid
+        UIApplication.shared.endBackgroundTask(finished)
+    }
     private func scheduleNext() {
-        guard !repairing, tasks.isEmpty, let job = jobs.first(where: { !$0.finished && $0.error == nil }) else { return }
+        guard !repairing, !suspended, tasks.isEmpty, let job = jobs.first(where: { !$0.finished && $0.error == nil }) else { return }
         tasks[job.id] = Task { await perform(job.id) }
     }
     func repairSavedSongs() async {
@@ -203,24 +228,25 @@ final class MusicService: ObservableObject {
             }
         }
         repairProgress = nil
-        library.message = candidates.isEmpty ? "修復が必要な曲はありません。" : "\(repaired)曲の再生時間を修復しました。" +
-            (failures.isEmpty ? "" : "\n修復できなかった曲は元のまま保持しています。\n" + failures.joined(separator: "\n"))
+        if failures.isEmpty { library.inform(candidates.isEmpty ? "修復が必要な曲はありません。" : "\(repaired)曲の再生時間を修復しました。") }
+        else { library.message = "\(repaired)曲の再生時間を修復しました。\n修復できなかった曲は元のまま保持しています。\n" + failures.joined(separator: "\n") }
     }
     func saveCollection(_ songs: [Song], title: String, sourceID: String, favorite: Bool, download: Bool = true, cover: String? = nil) throws {
         guard !songs.isEmpty else { throw AppFailure("保存できる曲がありません。") }
         // Reuse only the same imported source; a user's equally named list is separate.
         let playlistID = try library.playlists.first(where: { $0.sourceID == sourceID })?.id ?? library.createPlaylist(title)
         try library.setSourceOrder(songs.map(\.id), sourceID: sourceID, for: playlistID, cover: cover)
-        for song in songs {
-            if !download { try library.addOnline(song, favorite: favorite, playlistIDs: [playlistID]); continue }
+        let savedIDs = Set(songs.filter { library.song($0.id).map(library.isAvailable) == true }.map(\.id))
+        try library.addOnline(download ? songs.filter { savedIDs.contains($0.id) } : songs, favorite: favorite, playlistID: playlistID)
+        if !download { library.inform("曲を追加しました。再生には通信が必要です。"); return }
+        for song in songs where !savedIDs.contains(song.id) {
             if let index = jobs.firstIndex(where: { $0.song.id == song.id && !$0.finished && $0.error == nil }) {
                 jobs[index].playlistIDs.insert(playlistID)
                 jobs[index].song.favorite = jobs[index].song.favorite || favorite
             } else { save(song, favorite: favorite, playlistIDs: [playlistID]) }
         }
-        if !download { library.message = "曲を追加しました。再生には通信が必要です。"; return }
-        let remaining = songs.filter { library.song($0.id).map(library.isAvailable) != true }.count
-        library.message = remaining == 0 ? "\(songs.count)曲を「\(title)」に追加しました。すべて保存済みです。" : "「\(title)」にまとめます。未保存の\(remaining)曲は順番に保存します。"
+        let remaining = songs.filter { !savedIDs.contains($0.id) }.count
+        library.inform(remaining == 0 ? "\(songs.count)曲を「\(title)」に追加しました。すべて保存済みです。" : "「\(title)」にまとめます。未保存の\(remaining)曲は順番に保存します。")
     }
     func dismiss(_ id: UUID) { guard tasks[id] == nil else { return }; jobs.removeAll { $0.id == id } }
     func retry(_ id: UUID) {
@@ -241,12 +267,15 @@ final class MusicService: ObservableObject {
         let destination = library.root.appendingPathComponent(fileName)
         var artworkName: String?
         // Extraction requires the foreground. This assertion only grants a short grace period.
-        let background = UIApplication.shared.beginBackgroundTask(withName: "Finish saving music") { [weak self] in
-            Task { @MainActor in self?.cancel(id) }
+        background = UIApplication.shared.beginBackgroundTask(withName: "Finish saving music") { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.interrupt(id)
+            }
         }
         defer {
-            tasks[id] = nil
-            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+            tasks[id] = nil; interrupted.remove(id)
+            endBackground()
             scheduleNext()
         }
         do {
@@ -276,6 +305,9 @@ final class MusicService: ObservableObject {
                 // Artwork failure must not prevent listening. Cache it for offline use.
                 artworkName = await cacheArtwork(url)
             }
+            // Measure now, so the first playback starts at once.
+            update(id) { $0.phase = "音量を確認中" }
+            let loudness = try? await Loudness.read(destination)
             try Task.checkCancellation()
             let registered = library.song(job.song.id)
             if job.requiresRegistration && registered == nil {
@@ -291,12 +323,14 @@ final class MusicService: ObservableObject {
             song.fileName = fileName
             song.artworkName = artworkName ?? song.artworkName
             song.audioTimingVersion = 1
+            if let loudness { song.measuredLoudness = loudness; song.loudnessFileName = fileName }
             song.bytes = (try FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
             try library.save(song, playlistIDs: latest.playlistIDs)
             update(id) { $0.song = song; $0.fraction = 1; $0.phase = "保存しました"; $0.finished = true }
         } catch {
             try? FileManager.default.removeItem(at: destination)
             if let artworkName, let artwork = library.file(artworkName) { try? FileManager.default.removeItem(at: artwork) }
+            if interrupted.contains(id) { update(id) { $0.phase = "保存待ち"; $0.fraction = 0 }; return }
             update(id) { $0.error = error is CancellationError || (error as? URLError)?.code == .cancelled ? "保存をキャンセルしました" : error.localizedDescription }
         }
     }
@@ -312,6 +346,16 @@ final class MusicService: ObservableObject {
 }
 
 enum AudioTransfer {
+    /// A short network change must not discard a song that is almost saved.
+    private static func part(_ request: URLRequest, session: URLSession) async throws -> (URL, URLResponse) {
+        for attempt in 1...2 {
+            do { return try await session.download(for: request) }
+            catch let error as URLError where error.code != .cancelled {
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
+            }
+        }
+        return try await session.download(for: request)
+    }
     // Bounded range requests avoid a single throttled googlevideo GET. Never persist an expired URL.
     static func download(url: URL, headers: [String: String], expected: Int64, to destination: URL,
                          progress: @escaping @Sendable (Double) -> Void) async throws {
@@ -335,7 +379,7 @@ enum AudioTransfer {
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             let end = total > 0 ? min(total - 1, offset + chunk - 1) : offset + chunk - 1
             request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
-            let (temporary, response) = try await session.download(for: request)
+            let (temporary, response) = try await part(request, session: session)
             defer { try? FileManager.default.removeItem(at: temporary) }
             guard let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode),
                   http.url?.scheme == "https", http.url?.host?.hasSuffix(".googlevideo.com") == true else {

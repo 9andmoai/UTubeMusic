@@ -38,6 +38,61 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(output["bitrate"], 128)
         self.assertEqual(output["song"]["artist"], "Artist")
 
+    def test_original_language_and_dynamics_win_over_dubs_and_drc(self):
+        dubs = [self.format(format_id="140-8", language="mr", language_preference=-1, abr=129.478),
+                self.format(format_id="140-23", language="en", language_preference=10, abr=129.475),
+                self.format(format_id="139-23", language="en", language_preference=10, abr=48.8)]
+        self.assertEqual(engine.select_audio(self.info(dubs))["audio_format_id"], "140-23")
+        levels = [self.format(format_id="140-drc", abr=129.5), self.format(format_id="140", abr=129.5), self.format(format_id="139", abr=48.8)]
+        self.assertEqual(engine.select_audio(self.info(levels))["audio_format_id"], "140")
+
+    def resolve_with(self, refused, size=4_000_000, requests=1):
+        """Each entry of refused describes one new visitor: is it cut off after the first megabyte?"""
+        class HTTPError(Exception):
+            def __init__(self, status): self.status = status
+        visitors, info = [], self.info([self.format(filesize=size)])
+        class FakeYDL:
+            def __init__(self, options): self.refused = refused[len(visitors)]; self.closed = False; self.options = options; visitors.append(self)
+            def close(self): self.closed = True
+            def extract_info(self, query, download): return info
+            def urlopen(self, request):
+                self.range = request.headers["Range"]
+                if self.refused: raise HTTPError(403)
+                return Mock()
+        engine.end_session()
+        self.addCleanup(engine.end_session)
+        modules = {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem"),
+                   "yt_dlp.networking": types.SimpleNamespace(Request=lambda url, headers, extensions: types.SimpleNamespace(url=url, headers=headers)),
+                   "yt_dlp.networking.exceptions": types.SimpleNamespace(HTTPError=HTTPError),
+                   "music_catalog": types.SimpleNamespace(playback_metadata=lambda *args: {})}
+        with patch.dict(sys.modules, modules):
+            results = [json.loads(engine.dispatch(json.dumps({"op": "resolve", "id": ID}))) for _ in range(requests)]
+        return results, visitors
+
+    def test_replaces_a_visitor_that_is_cut_off_and_keeps_a_good_one(self):
+        results, visitors = self.resolve_with([True, True, False], requests=3)
+        self.assertTrue(all(result["ok"] for result in results))
+        self.assertEqual([visitor.closed for visitor in visitors], [True, True, False])
+        self.assertEqual(visitors[0].range, "bytes=3999998-3999999")
+        self.assertEqual(visitors[0].options["extractor_args"], {"youtube": {"player_client": ["visionos"]}})
+
+    def test_stops_looking_for_a_better_visitor_and_skips_the_check_without_a_size(self):
+        results, visitors = self.resolve_with([True] * 5)
+        self.assertTrue(results[0]["ok"]); self.assertEqual(len(visitors), 5)
+        results, visitors = self.resolve_with([True], size=None)
+        self.assertTrue(results[0]["ok"]); self.assertEqual(len(visitors), 1)
+
+    def test_bot_check_is_explained_without_the_original_error(self):
+        class FakeYDL:
+            def __init__(self, options): pass
+            def close(self): pass
+            def extract_info(self, query, download): raise RuntimeError("Sign in to confirm you’re not a bot. token=abc")
+        engine.end_session()
+        with patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem")}):
+            result = json.loads(engine.dispatch(json.dumps({"op": "resolve", "id": ID})))
+        self.assertEqual(result, {"ok": False, "error": engine.BOT_CHECK})
+        self.assertIsNone(engine._session)
+
     def test_no_fake_m4a_for_unsupported_format(self):
         for fmt in [self.format(ext="webm", acodec="opus"), self.format(protocol="m3u8_native"), self.format(has_drm=True), self.format(vcodec="h264")]:
             with self.subTest(fmt=fmt), self.assertRaises(ValueError): engine.select_audio(self.info([fmt]))
@@ -122,6 +177,10 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(result["audio_source_id"], alternate)
             self.assertEqual(result["song"]["id"], alternate)
             finder.assert_called_once_with(ID)
+            ydl.extract_info.side_effect = [DownloadError("Sign in to confirm your age"),
+                                            {**self.info([self.format()]), "id": alternate, "age_limit": 0}]
+            preview = engine.resolve_playback(ydl, ID, True, engine.preview_window)
+            self.assertEqual((preview["audio_source_id"], preview["preview_start"]), (alternate, 72))
 
     def test_official_audio_rejects_an_age_restricted_or_mismatched_alternative(self):
         class DownloadError(Exception): pass

@@ -32,6 +32,7 @@ struct Song: Identifiable, Codable, Equatable {
     static func clock(_ time: Double) -> String {
         guard time.isFinite, time >= 0 else { return "0:00" }
         let seconds = Int(time)
+        if seconds >= 3600 { return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60) }
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }
@@ -71,6 +72,12 @@ struct PlaybackQueue {
     var repeatMode: RepeatMode = .off
     var current: String? { order.indices.contains(index) ? order[index] : nil }
     var upcoming: [String] { Array(order.dropFirst(index + 1)) }
+    /// The song that follows when the current one ends by itself, or nil when that is not decided yet.
+    var upNext: String? {
+        if repeatMode == .one { return current }
+        if index + 1 < order.count { return order[index + 1] }
+        return repeatMode == .all && (!shuffled || order.count == 1) ? order.first : nil
+    }
 
     mutating func start(_ ids: [String], at id: String, shuffle: Bool = false) {
         var seen = Set<String>()
@@ -97,6 +104,9 @@ struct PlaybackQueue {
         }
         index = 0
         return current
+    }
+    mutating func jump(to id: String) {
+        if let place = order.indices.dropFirst(index + 1).first(where: { order[$0] == id }) { index = place }
     }
     mutating func previous() -> String? { index = max(0, index - 1); return current }
     mutating func remove(_ id: String) {

@@ -28,6 +28,9 @@ def main():
         counts = re.findall(r"Executed (\d+) tests, with 0 failures", log)
         native_tests = max(map(int, counts))
         assert native_tests >= 45
+        python_log = bundle.read("python-tests.log").decode()
+        assert re.search(r"^OK$", python_log, re.M)
+        python_tests = int(re.search(r"Ran (\d+) tests", python_log)[1])
         assert "PreviewTests" in log
         assert "AudioTimingTests" in log and "DASH regression:" in log
         ipa_bytes = bundle.read(filename)
@@ -80,8 +83,8 @@ def main():
     report = {"version": version, "bundle_id": info["CFBundleIdentifier"], "platform": "iphoneos",
               "architecture": "arm64", "sha256": digest, "bytes": len(ipa_bytes), "frameworks": len(frameworks),
               "background_audio": True, "signed_for_device": False, "physical_iPhone_tested": False,
-              "native_tests": native_tests, "python_tests": 32, "native_test_result": "passed",
-              "ci_run": f"https://github.com/iwamoto0414yuuki-droid/UTubeMusic/actions/runs/{args.run}",
+              "native_tests": native_tests, "python_tests": python_tests, "native_test_result": "passed",
+              "ci_run": f"https://github.com/9andmoai/UTubeMusic/actions/runs/{args.run}",
               "source_commit": args.commit}
     text = json.dumps(report, indent=2) + "\n"
     (release / f"verification-{version}.json").write_text(text)

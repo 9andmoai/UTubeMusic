@@ -47,7 +47,10 @@ struct SearchScreenView: View {
                     .accessibilityIdentifier("main-search-field")
                     .font(.subheadline).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search).onSubmit(submit)
                 if !state.query.isEmpty {
-                    IconButton(symbol: "xmark.circle.fill", label: "検索をクリア", color: Palette.secondary, size: 17) { state.query = ""; submit() }
+                    IconButton(symbol: "xmark.circle.fill", label: "検索をクリア", color: Palette.secondary, size: 17) {
+                        state.query = ""
+                        if !searchFocused { submit() } // While typing, keep the keyboard for the next words.
+                    }
                 }
             }.padding(.leading, 15).padding(.trailing, 4).frame(minHeight: 52)
                 .background(Palette.raised, in: RoundedRectangle(cornerRadius: 13))

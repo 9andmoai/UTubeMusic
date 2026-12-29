@@ -77,13 +77,13 @@ struct HomeScreenView: View {
                 HStack {
                     SectionTitle(title: "新しい音楽を見つける", caption: "YouTube Musicの公開プレイリスト・アルバム")
                     if catalog.loading { ProgressView().tint(Palette.accent) }
-                    else { IconButton(symbol: "arrow.clockwise", label: "おすすめを更新", size: 17) { Task { await catalog.home() } } }
+                    else { IconButton(symbol: "arrow.clockwise", label: "おすすめを更新", size: 17) { Task { await catalog.home(refresh: true) } } }
                 }
                 if let error = catalog.error {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("おすすめを取得できませんでした").font(.subheadline.bold())
                         Text(error).font(.caption).foregroundStyle(Palette.secondary)
-                        Button("再読み込み") { Task { await catalog.home() } }.frame(minHeight: 44)
+                        Button("再読み込み") { Task { await catalog.home(refresh: true) } }.frame(minHeight: 44)
                     }
                 }
                 ForEach(catalog.sections) { section in CatalogShelf(title: section.title, items: section.items) }
@@ -110,7 +110,7 @@ struct HomeScreenView: View {
                 }, kind: .podcast)
             }
             .task { if !catalog.loaded { await catalog.home() } }
-            .refreshable { await catalog.home() }
+            .refreshable { await catalog.home(refresh: true) }
     }
     private func shortcut(_ title: String, symbol: String, count: Int, favorite: Bool = false) -> some View {
         HStack(spacing: 10) {

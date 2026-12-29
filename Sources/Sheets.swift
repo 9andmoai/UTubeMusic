@@ -244,7 +244,7 @@ struct SongActionsSheet: View {
                         do {
                             try library.removeDownload(song.id)
                             player.releaseRemovedDownload(song.id)
-                            library.message = "ダウンロードだけ削除しました。再生にはインターネット接続が必要です。"
+                            library.inform("ダウンロードだけ削除しました。再生にはインターネット接続が必要です。")
                             dismiss()
                         } catch { library.message = error.localizedDescription }
                     }
@@ -318,6 +318,10 @@ struct SettingsView: View {
     @EnvironmentObject private var player: PlayerStore
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] ?? "")（\(info?["CFBundleVersion"] ?? "")）"
+    }
     var body: some View {
         NavigationStack {
             List {
@@ -333,7 +337,7 @@ struct SettingsView: View {
                 }
                 Section("再生音量") {
                     Toggle("曲ごとの音量差を抑える", isOn: $player.normalizeVolume)
-                    Text("大きい曲を−14 LUFSを目安に下げます。保存曲は初回再生前に端末内で測定し、オンライン曲は取得元の音量情報がある場合に調整します。小さい曲の増幅はしません。音源ファイルとiPhone本体の音量は変更しません。")
+                    Text("大きい曲を−14 LUFSを目安に下げます。保存した曲は保存するときか初回の再生前に端末内で測定し、オンライン曲は取得元の音量情報がある場合に調整します。小さい曲の増幅はしません。音源ファイルとiPhone本体の音量は変更しません。")
                         .font(.caption).foregroundStyle(Palette.secondary)
                 }
                 Section("再生時間の修復") {
@@ -357,7 +361,7 @@ struct SettingsView: View {
                         .font(.subheadline).foregroundStyle(Palette.secondary)
                 }
                 Section {
-                    LabeledContent("バージョン", value: "0.4.9 開発版")
+                    LabeledContent("バージョン", value: version)
                     Text("個人用の音楽ライブラリ。曲の取得はYouTubeの仕様や制限により失敗する場合があります。")
                         .font(.caption).foregroundStyle(Palette.secondary)
                     Text("Python / yt-dlp / yt-dlp-ejs / certifi / yt-dlp-apple-webkit-jsi / ytmusicapi / requests を使用。ライセンスはアプリ内の同梱ファイル ThirdPartyNotices を参照。")
@@ -380,7 +384,8 @@ struct SettingsView: View {
                                 catch { failures.append(url.lastPathComponent + ": " + error.localizedDescription) }
                             }
                             dismiss()
-                            library.message = "\(count)曲を読み込みました。" + (failures.isEmpty ? "" : "\n" + failures.joined(separator: "\n"))
+                            if failures.isEmpty { library.inform("\(count)曲を読み込みました。") }
+                            else { library.message = "\(count)曲を読み込みました。\n" + failures.joined(separator: "\n") }
                         }
                     case .failure(let error): library.message = error.localizedDescription
                     }

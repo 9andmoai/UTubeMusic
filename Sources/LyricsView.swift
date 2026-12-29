@@ -66,7 +66,7 @@ final class LyricsStore: ObservableObject {
 
 struct LyricsCard: View {
     let state: LyricsStore.State
-    let elapsed: Double
+    @ObservedObject var clock: PlaybackClock
     let expand: () -> Void
     @ScaledMetric(relativeTo: .title3) private var rowHeight: CGFloat = 38
 
@@ -110,8 +110,8 @@ struct LyricsCard: View {
     }
 
     private func timedPreview(_ lyrics: TrackLyrics, lines: [TrackLyrics.Line]) -> some View {
-        let active = lyrics.activeLine(at: elapsed)
-        let first = min(lyrics.latestLine(at: elapsed) ?? 0, max(0, lines.count - 3))
+        let active = lyrics.activeLine(at: clock.elapsed)
+        let first = min(lyrics.latestLine(at: clock.elapsed) ?? 0, max(0, lines.count - 3))
         let visible = first..<min(first + 3, lines.count)
         return VStack(alignment: .leading, spacing: 6) {
             ForEach(visible, id: \.self) { index in
@@ -169,6 +169,7 @@ private struct TrackLyricsView: View {
     let retry: () -> Void
     @EnvironmentObject private var player: PlayerStore
     @State private var followsPlayback = true
+    @State private var active: Int?
 
     var body: some View {
         switch state {
@@ -198,8 +199,7 @@ private struct TrackLyricsView: View {
     }
 
     private func timedLyrics(_ lyrics: TrackLyrics, lines: [TrackLyrics.Line]) -> some View {
-        let active = lyrics.activeLine(at: player.elapsed)
-        return ScrollViewReader { proxy in
+        ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(lines.indices, id: \.self) { index in
@@ -218,6 +218,11 @@ private struct TrackLyricsView: View {
                 }.padding(24)
             }
             .simultaneousGesture(DragGesture(minimumDistance: 15).onChanged { _ in followsPlayback = false })
+            // Redraw only when the song reaches another line, not at every update of the position.
+            .onReceive(player.clock.$elapsed) { time in
+                let line = lyrics.activeLine(at: time)
+                if line != active { active = line }
+            }
             .onChange(of: active, initial: true) { _, index in
                 if followsPlayback, let index { withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(index, anchor: .center) } }
             }

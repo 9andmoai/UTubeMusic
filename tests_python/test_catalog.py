@@ -103,6 +103,18 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in result["songs"]], [first["videoId"], second["videoId"]])
         self.assertEqual([s["duration"] for s in result["songs"]], [3723, 609])
 
+    def test_creator_names_are_read_from_every_shape(self):
+        self.assertEqual(catalog.names({"name": "Station", "id": "UC1"}), "Station")
+        self.assertEqual(catalog.names([{"name": "A"}, {"name": None}, {"name": "B"}]), "A / B")
+        self.assertEqual(catalog.names(None), "")
+
+    def test_charts_keep_the_popular_order_without_duplicates(self):
+        rows = {"JP": [{"title": "デイリー トップ - 日本", "playlistId": "PLdaily01"}, {"title": "人気のミュージック ビデオ トップ 100", "playlistId": "PLtop0100"}, {"title": "関係ない一覧", "playlistId": "PLother01"}],
+                "ZZ": [{"title": "世界で人気の曲", "playlistId": "PLworld01"}, {"title": "デイリー トップ - 日本", "playlistId": "PLdaily01"}]}
+        api = type("Api", (), {"get_charts": lambda self, country: {"videos": rows[country]}})()
+        self.assertEqual([entry["id"] for entry in catalog.chart_section(api)["items"]], ["PLtop0100", "PLdaily01", "PLworld01"])
+        self.assertIsNone(catalog.chart_section(object()))
+
     def test_public_home_filters_artists_and_deduplicates(self):
         with self.fake(): result = catalog.dispatch({"op": "home"})
         self.assertEqual(len(result["sections"][0]["items"]), 1)

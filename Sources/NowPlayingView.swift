@@ -1,12 +1,31 @@
 import SwiftUI
 
+private struct PositionSlider: View {
+    @ObservedObject var clock: PlaybackClock
+    let duration: Double
+    let seek: (Double) -> Void
+    @State private var position: Double = 0
+    @State private var scrubbing = false
+    var body: some View {
+        VStack(spacing: 0) {
+            Slider(value: $position, in: 0...max(1, duration)) { editing in
+                scrubbing = editing
+                if !editing { seek(position) }
+            }.tint(Palette.text).accessibilityLabel("曲の再生位置").accessibilityValue(Song.clock(position))
+            HStack {
+                Text(Song.clock(position)); Spacer(); Text(Song.clock(duration))
+            }.font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.secondary)
+        }
+        .onAppear { position = clock.elapsed }
+        .onChange(of: clock.elapsed) { _, value in if !scrubbing { position = value } }
+    }
+}
+
 @MainActor
 struct NowPlayingView: View {
     @EnvironmentObject private var player: PlayerStore
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
-    @State private var position: Double = 0
-    @State private var scrubbing = false
     @State private var showQueue = false
     @State private var showActions = false
     @State private var showLyrics = false
@@ -41,15 +60,7 @@ struct NowPlayingView: View {
                             let favorite = library.song(song.id)?.favorite == true
                             IconButton(symbol: favorite ? "heart.fill" : "heart", label: favorite ? "お気に入りから外す" : "お気に入りに追加", color: favorite ? Palette.accent : Palette.text, size: 24) { library.toggleFavorite(song) }
                         }
-                        VStack(spacing: 0) {
-                            Slider(value: $position, in: 0...max(1, player.duration)) { editing in
-                                scrubbing = editing
-                                if !editing { player.seek(position) }
-                            }.tint(Palette.text).accessibilityLabel("曲の再生位置")
-                            HStack {
-                                Text(Song.clock(position)); Spacer(); Text(Song.clock(player.duration))
-                            }.font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.secondary)
-                        }
+                        PositionSlider(clock: player.clock, duration: player.duration) { player.seek($0) }
                         HStack(spacing: 0) {
                             IconButton(symbol: "shuffle", label: player.queue.shuffled ? "シャッフルをオフ" : "シャッフルをオン", color: player.queue.shuffled ? Palette.accent : Palette.secondary) { player.toggleShuffle() }
                             Spacer(minLength: 0)
@@ -71,7 +82,7 @@ struct NowPlayingView: View {
                             IconButton(symbol: "list.bullet", label: "再生キュー") { showQueue = true }
                         }.padding(.top, 4)
                         if song.hasYouTubeSource && !player.playbackSource.isPodcast {
-                            LyricsCard(state: player.lyricsSongID.map { lyrics.state(for: $0) } ?? .loading, elapsed: player.elapsed) { showLyrics = true }
+                            LyricsCard(state: player.lyricsSongID.map { lyrics.state(for: $0) } ?? .loading, clock: player.clock) { showLyrics = true }
                                 .id(song.id)
                         }
                     } else {
@@ -81,8 +92,6 @@ struct NowPlayingView: View {
             }.scrollIndicators(.hidden)
         }.foregroundStyle(Palette.text)
             .background(LinearGradient(colors: [Color(red: 0.27, green: 0.19, blue: 0.22), Palette.background, Palette.background], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
-            .onAppear { position = player.elapsed }
-            .onChange(of: player.elapsed) { _, value in if !scrubbing { position = value } }
             .sheet(isPresented: $showQueue) { QueueView() }
             .sheet(isPresented: $showActions) {
                 if let song = player.current {
@@ -110,10 +119,14 @@ struct QueueView: View {
                     if player.queue.upcoming.isEmpty { Text("次の曲はありません").foregroundStyle(Palette.secondary) }
                     ForEach(player.queue.upcoming, id: \.self) { id in
                         if let song = player.queuedSong(id) {
-                            HStack(spacing: 12) {
-                                SongArtwork(song: song, size: 44)
-                                VStack(alignment: .leading, spacing: 5) { Text(song.title).font(.subheadline); Text(song.artist).font(.caption).foregroundStyle(Palette.secondary) }
-                            }
+                            Button { player.jump(to: id) } label: {
+                                HStack(spacing: 12) {
+                                    SongArtwork(song: song, size: 44)
+                                    VStack(alignment: .leading, spacing: 5) { Text(song.title).font(.subheadline); Text(song.artist).font(.caption).foregroundStyle(Palette.secondary) }
+                                    Spacer(minLength: 0)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityLabel("\(song.title)、\(song.artist)を再生")
+                                .swipeActions { Button("外す", role: .destructive) { player.remove(id) } }
                         }
                     }
                 }
