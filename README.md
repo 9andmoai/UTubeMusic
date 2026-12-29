@@ -9,20 +9,20 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
 > 個人が作った非公式のアプリです。YouTube・YouTube Music・Spotifyとは関係ありません。保存する権利や許可のあるコンテンツだけに使ってください。
 
 <p>
-  <img src="docs/images/home-0.4.9.png" alt="ホーム画面（0.4.9）" width="190">
-  <img src="docs/images/search-0.4.9.png" alt="検索画面（0.4.9）" width="190">
-  <img src="docs/images/playlist-0.4.9.png" alt="プレイリスト画面。Apple Watchにダウンロードのボタンがある（0.4.9）" width="190">
-  <img src="docs/images/player-0.4.9.png" alt="再生画面（0.4.9）" width="190">
+  <img src="docs/images/home-0.5.0.png" alt="ホーム画面（0.5.0）" width="190">
+  <img src="docs/images/search-0.5.0.png" alt="検索画面（0.5.0）" width="190">
+  <img src="docs/images/playlist-0.5.0.png" alt="プレイリスト画面。Apple Watchにダウンロードのボタンがある（0.5.0）" width="190">
+  <img src="docs/images/player-0.5.0.png" alt="再生画面（0.5.0）" width="190">
 </p>
 
 ## どれを使うか
 
 | やりたいこと | ダウンロードするファイル | 入れるのに使うもの |
 | --- | --- | --- |
-| **iPhoneだけで聴く** | [UTubeMusic-0.4.9-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.4.9/UTubeMusic-0.4.9-unsigned.ipa) | [普通のSideStore](https://docs.sidestore.io/docs/installation/install) |
-| **Apple Watchでも聴く** | [UTubeMusic-0.4.9-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.4.9/UTubeMusic-0.4.9-Watch-unsigned.ipa) | [SideStore（Watch対応版）](https://github.com/9andmoai/Fairway#入れ方) |
+| **iPhoneだけで聴く** | [UTubeMusic-0.5.0-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.5.0/UTubeMusic-0.5.0-unsigned.ipa) | [普通のSideStore](https://docs.sidestore.io/docs/installation/install) |
+| **Apple Watchでも聴く** | [UTubeMusic-0.5.0-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.5.0/UTubeMusic-0.5.0-Watch-unsigned.ipa) | [SideStore（Watch対応版）](https://github.com/9andmoai/Fairway#入れ方) |
 
-変更点とハッシュ値は[0.4.9のRelease](https://github.com/9andmoai/UTubeMusic/releases/tag/v0.4.9)にあります。
+変更点とハッシュ値は[0.5.0のRelease](https://github.com/9andmoai/UTubeMusic/releases/tag/v0.5.0)にあります。
 
 ## 入れ方
 
@@ -65,7 +65,7 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
 ## 動作環境
 
 iOS 17以降のiPhoneと、watchOS 10以降のApple Watchです。画面は日本語です。
-0.4.9はiPhoneシミュレーターでの自動テストに通っています。実機で確かめたのは一部の機能だけです。
+0.5.0はiPhoneシミュレーターでの自動テストに通っています。iPhoneとApple Watchの実機では、まだ確かめていません。
 
 ## 開発者向け
 
@@ -87,8 +87,8 @@ This is an unofficial personal project, not affiliated with YouTube, YouTube Mus
 
 | You want | Download | Installer |
 | --- | --- | --- |
-| **iPhone only** | [UTubeMusic-0.4.9-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.4.9/UTubeMusic-0.4.9-unsigned.ipa) | [Regular SideStore](https://docs.sidestore.io/docs/installation/install) |
-| **iPhone + Apple Watch** | [UTubeMusic-0.4.9-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.4.9/UTubeMusic-0.4.9-Watch-unsigned.ipa) | [Watch-enabled SideStore](https://github.com/9andmoai/Fairway#first-install) |
+| **iPhone only** | [UTubeMusic-0.5.0-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.5.0/UTubeMusic-0.5.0-unsigned.ipa) | [Regular SideStore](https://docs.sidestore.io/docs/installation/install) |
+| **iPhone + Apple Watch** | [UTubeMusic-0.5.0-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.5.0/UTubeMusic-0.5.0-Watch-unsigned.ipa) | [Watch-enabled SideStore](https://github.com/9andmoai/Fairway#first-install) |
 
 ### Install
 
@@ -101,4 +101,4 @@ You can also build the IPA yourself: fork this repository and run **Build person
 
 To listen on Apple Watch, open the "…" menu of a track or episode, or a playlist, and choose 「Apple Watchにダウンロード」. Once the transfer finishes, the Watch plays it without the iPhone.
 
-Requires iOS 17 or later, and watchOS 10 or later for the Watch app. Version 0.4.9 passes the automated tests on the iPhone simulator; only some features have been checked on a real device. Licensed under [MIT](LICENSE).
+Requires iOS 17 or later, and watchOS 10 or later for the Watch app. Version 0.5.0 passes the automated tests on the iPhone simulator; it has not been checked on a real iPhone or Apple Watch yet. Licensed under [MIT](LICENSE).
