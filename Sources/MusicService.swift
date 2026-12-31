@@ -40,7 +40,7 @@ struct EngineResponse: Decodable {
 }
 
 final class PythonService {
-    static let shared = PythonService()
+    static let shared = PythonService(folder: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
     private final class CachedResponse {
         let response: EngineResponse
         let expires: TimeInterval
@@ -57,6 +57,8 @@ final class PythonService {
     private let call: (String) throws -> String
     private let now: () -> TimeInterval
     private let patience: (String) -> EngineLane.Patience
+    private let homeFile: URL?
+    static let homeLifetime: TimeInterval = 6 * 3600
 
     static func patience(_ op: String) -> EngineLane.Patience {
         switch op {
@@ -70,12 +72,20 @@ final class PythonService {
         guard let path = Bundle.main.resourcePath else { throw AppFailure("音声取得エンジンを読み込めません。") }
         return try MusicPythonBridge.call(text, resourcePath: path)
     }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         patience: @escaping (String) -> EngineLane.Patience = { PythonService.patience($0) }) {
+         patience: @escaping (String) -> EngineLane.Patience = { PythonService.patience($0) }, folder: URL? = nil) {
+        homeFile = folder?.appendingPathComponent("home.json")
         self.call = call
         self.now = now
         self.patience = patience
         cache.countLimit = 128
         cache.totalCostLimit = 8 * 1024 * 1024
+    }
+
+    /// Opening the app again within a few hours shows the same Home without asking for it again.
+    private func savedHome() -> String? {
+        guard let homeFile, let date = try? FileManager.default.attributesOfItem(atPath: homeFile.path)[.modificationDate] as? Date,
+              (0..<Self.homeLifetime).contains(Date().timeIntervalSince(date)) else { return nil }
+        return try? String(contentsOf: homeFile, encoding: .utf8)
     }
 
     /// Add "refresh": "1" to replace a cached answer with a new one.
@@ -86,9 +96,8 @@ final class PythonService {
         let key = data as NSData
         let lifetime: TimeInterval
         switch op {
-        case "suggestions", "search", "catalog_search", "follow_search": lifetime = 180
-        case "home", "collection", "cover", "podcast_cover": lifetime = 900
-        case "lyrics": lifetime = 3600
+        case "suggestions", "search", "catalog_search", "follow_search", "follow_feed", "home", "collection", "cover", "podcast_cover": lifetime = 900
+        case "lyrics": lifetime = 86400
         default: lifetime = 0
         }
         let skipIfCancelled = ["suggestions", "lyrics", "resolve", "preview", "cover", "podcast_cover"].contains(op)
@@ -97,9 +106,16 @@ final class PythonService {
             if lifetime > 0, !refresh, let cached = self.cache.object(forKey: key), cached.expires > self.now() {
                 return cached.response
             }
+            if op == "home", !refresh, let saved = self.savedHome(), let response = try? JSONDecoder().decode(EngineResponse.self, from: Data(saved.utf8)) {
+                self.cache.setObject(CachedResponse(response, expires: self.now() + lifetime), forKey: key, cost: saved.utf8.count)
+                return response
+            }
             let output = try self.call(String(decoding: data, as: UTF8.self))
             let response = try JSONDecoder().decode(EngineResponse.self, from: Data(output.utf8))
             guard response.ok else { throw AppFailure(response.error ?? "曲を取得できませんでした。") }
+            if op == "home", let homeFile = self.homeFile, response.sections?.isEmpty == false {
+                try? Data(output.utf8).write(to: homeFile, options: .atomic)
+            }
             // Stream URLs and their headers expire and must be resolved afresh.
             if lifetime > 0, response.url == nil, response.headers == nil {
                 let ttl = op == "lyrics" && response.lyrics == nil ? 180 : lifetime
@@ -345,7 +361,9 @@ final class MusicService: ObservableObject {
                 throw AppFailure("曲がライブラリから削除されています。")
             }
             update(id) { $0.phase = "音声を確認中" }
-            let response = try await request(["op": "resolve", "id": job.song.id])
+            // A song that is new to the library also needs its title.
+            let response = try await request(job.requiresRegistration ? ["op": "resolve", "id": job.song.id, "links_only": "1"]
+                                                                      : ["op": "resolve", "id": job.song.id])
             try Task.checkCancellation()
             guard let urlString = response.url, let url = URL(string: urlString),
                   url.scheme == "https", let host = url.host, host.hasSuffix(".googlevideo.com"),

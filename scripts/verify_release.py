@@ -54,6 +54,7 @@ def main():
             assert prefix + "Frameworks/Python.framework/Python" in names
             assert prefix + "app/music_engine.py" in names
             assert prefix + "app/music_catalog.py" in names
+            assert prefix + "app/visitors.py" in names
             assert prefix + "ThirdPartyNotices.txt" in names
             assert prefix + "embedded.mobileprovision" not in names
             assert not any("audio-fixtures" in name or "preview-silence" in name or name.endswith(".so") for name in names)

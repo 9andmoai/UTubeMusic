@@ -73,7 +73,7 @@ struct SongArtwork: View {
             if let url = library.file(song?.artworkName), let image = SavedArtwork.image(url) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else if let thumbnail = song?.thumbnail, let url = URL(string: thumbnail) {
-                ArtworkImage(url: url) { placeholder }
+                ArtworkImage(url: url, size: size) { placeholder }
             } else { placeholder }
         }.frame(width: size, height: size).clipped().clipShape(RoundedRectangle(cornerRadius: radius))
             .accessibilityHidden(true)
@@ -94,7 +94,7 @@ struct PlaylistArtwork: View {
     var body: some View {
         Group {
             if let cover, let url = URL(string: cover), url.scheme == "https" {
-                ArtworkImage(url: url) { fallback }
+                ArtworkImage(url: url, size: size) { fallback }
             } else { fallback }
         }.frame(width: size, height: size).clipped()
             .clipShape(RoundedRectangle(cornerRadius: 12)).accessibilityHidden(true)

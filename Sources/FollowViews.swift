@@ -81,6 +81,7 @@ private struct PodcastArtwork: View {
     let size: CGFloat
     @EnvironmentObject private var library: LibraryStore
     @State private var image: UIImage?
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         Group {
@@ -109,7 +110,7 @@ private struct PodcastArtwork: View {
     }
 
     private func loadImage(_ value: String) async -> UIImage? {
-        guard let url = URL(string: value), let data = await ArtworkCache.shared.data(for: url) else { return nil }
+        guard let url = URL(string: value), let data = await ArtworkCache.shared.data(for: url, points: size, scale: displayScale) else { return nil }
         return UIImage(data: data)
     }
 }
@@ -172,7 +173,7 @@ struct FollowDetailView: View {
                 if loading { ProgressView("更新中…").tint(Palette.accent) }
                 if let error {
                     Text(error).foregroundStyle(Palette.secondary)
-                    TextActionButton("再試行") { Task { await refresh() } }
+                    TextActionButton("再試行") { Task { await refresh(again: true) } }
                 }
                 if let shows = feed?.follows, !shows.isEmpty {
                     Text("番組").font(.headline)
@@ -204,9 +205,9 @@ struct FollowDetailView: View {
         .foregroundStyle(Palette.text)
         .background(Palette.background)
         .toolbar(.visible, for: .navigationBar)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { IconButton(symbol: "arrow.clockwise", label: "更新") { Task { await refresh() } }.disabled(loading) } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { IconButton(symbol: "arrow.clockwise", label: "更新") { Task { await refresh(again: true) } }.disabled(loading) } }
         .task { await refresh() }
-        .refreshable { await refresh() }
+        .refreshable { await refresh(again: true) }
         .sheet(item: $songMenu) { song in
             SongActionsSheet(song: song, playFromContext: { play(song) }, kind: isArtist ? .music : .podcast)
         }
@@ -250,12 +251,15 @@ struct FollowDetailView: View {
         player.start(tracks, at: song, source: isArtist ? .collection(displayed.title) : .podcast(displayed.title))
     }
 
-    private func refresh() async {
+    /// again: replace what was read a few minutes ago.
+    private func refresh(again: Bool = false) async {
         guard !loading else { return }
         loading = true; error = nil
         defer { loading = false }
         do {
-            let response = try await PythonService.shared.request(["op": "follow_feed", "id": source.id, "kind": source.kind])
+            var values = ["op": "follow_feed", "id": source.id, "kind": source.kind]
+            if again { values["refresh"] = "1" }
+            let response = try await PythonService.shared.request(values)
             try Task.checkCancellation()
             feed = response
         } catch {

@@ -27,10 +27,34 @@ final class IntroSilenceTests: XCTestCase {
         func response(_ status: Int, _ range: String, url: URL) -> HTTPURLResponse {
             HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Range": range])!
         }
-        XCTAssertTrue(IntroSilence.validPrefix(response(206, "bytes 0-262143/999999", url: url)))
-        XCTAssertFalse(IntroSilence.validPrefix(response(200, "bytes 0-262143/999999", url: url)))
+        XCTAssertTrue(IntroSilence.validPrefix(response(206, "bytes 0-65535/999999", url: url)))
+        XCTAssertTrue(IntroSilence.validPrefix(response(206, "bytes 65536-163839/999999", url: url), from: 65536))
+        XCTAssertFalse(IntroSilence.validPrefix(response(206, "bytes 0-163839/999999", url: url), from: 65536))
+        XCTAssertFalse(IntroSilence.validPrefix(response(200, "bytes 0-65535/999999", url: url)))
         XCTAssertFalse(IntroSilence.validPrefix(response(206, "bytes 0-999998/999999", url: url)))
-        XCTAssertFalse(IntroSilence.validPrefix(response(206, "bytes 0-262143/999999", url: URL(string: "https://example.com/audio")!)))
+        XCTAssertFalse(IntroSilence.validPrefix(response(206, "bytes 0-65535/999999", url: URL(string: "https://example.com/audio")!)))
+    }
+    func testOnlyASilentBeginningLoadsTheRestOfTheScan() async throws {
+        let source = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "audio-fixtures", withExtension: "json"))
+        let fixtures = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: source))
+        func scan(_ bytes: Data) async -> (offset: Double?, asked: [Int]) {
+            var asked: [Int] = []
+            let offset = await IntroSilence.scan { start, end in
+                asked += [start, end]
+                return start < bytes.count ? Data(bytes[start..<min(end, bytes.count)]) : nil
+            }
+            return (offset, asked)
+        }
+        for (name, expected) in [("regular", 0), ("intro_regular", 1.85), ("intro_dash", 1.85)] {
+            let result = await scan(try XCTUnwrap(fixtures[name].flatMap { Data(base64Encoded: $0) }))
+            XCTAssertEqual(try XCTUnwrap(result.offset), expected, accuracy: 0.16, name)
+            XCTAssertEqual(result.asked, [0, IntroSilence.firstPart], name)
+        }
+        let unknown = await scan(Data(repeating: 0, count: 999_999))
+        XCTAssertNil(unknown.offset)
+        XCTAssertEqual(unknown.asked, [0, IntroSilence.firstPart, IntroSilence.firstPart, IntroSilence.prefixLimit])
+        let short = await scan(Data(repeating: 0, count: 999))
+        XCTAssertNil(short.offset); XCTAssertEqual(short.asked, [0, IntroSilence.firstPart])
     }
     func testMalformedAACPrefixesAreRejectedWithoutReadingOutsideData() {
         for data in [Data(), Data(repeating: 0, count: 64), Data(repeating: 255, count: 64), Data(repeating: 0, count: IntroSilence.prefixLimit+1)] {

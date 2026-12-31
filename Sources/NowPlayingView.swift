@@ -100,7 +100,7 @@ struct NowPlayingView: View {
                                      kind: player.playbackSource.isPodcast ? .podcast : .music)
                 }
             }
-            .onChange(of: player.lyricsSongID, initial: true) { _, id in lyrics.load(id) }
+            .loadsLyrics(lyrics)
             .fullScreenCover(isPresented: $showLyrics) { LyricsView(lyrics: lyrics) }
             .appFeedback()
     }

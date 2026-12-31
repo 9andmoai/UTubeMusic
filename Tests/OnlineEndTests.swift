@@ -54,7 +54,7 @@ final class OnlineEndTests: XCTestCase {
         if let alternateID { payload["audio_source_id"] = alternateID; payload["loudness_db"] = 3 }
         let response = try JSONDecoder().decode(EngineResponse.self, from: JSONSerialization.data(withJSONObject: payload))
         let player = PlayerStore(library: library, introProbe: { _,_ in nil }, request: { request in
-            XCTAssertEqual(request["allow_official_audio"], "1")
+            XCTAssertEqual(request["allow_official_audio"], "1"); XCTAssertEqual(request["links_only"], "1")
             return response
         }, streamItem: { _,_ in
             let item = AVPlayerItem(url: fixture); items.append(item); return item
@@ -145,15 +145,20 @@ final class OnlineEndTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: database), before)
     }
 
-    func testDASHMismatchReachesRealEndAndRepeatOneReloadsSameSong() async throws {
+    func testDASHMismatchReachesRealEndAndRepeatOneReplaysWithoutLoadingAgain() async throws {
         let (_, player, songs, _, actual, items) = try await setup("dash_nonzero_headers")
         defer { player.pause() }
         player.toggleRepeat(); player.toggleRepeat()
         player.start(songs, at: songs[0])
         try await wait { player.playing && player.duration < 3.2 && items().last?.status == .readyToPlay }
-        player.seek(actual-0.25)
-        try await wait({ items().count >= 2 }, seconds: 8)
+        for _ in 0..<2 {
+            player.seek(actual-0.25)
+            try await wait({ player.playing && player.elapsed > 0.1 && player.elapsed < 2 }, seconds: 8)
+        }
+        XCTAssertEqual(items().count, 1, "Repeating must not use the connection again")
         XCTAssertEqual(player.current?.id, songs[0].id); XCTAssertEqual(player.queue.repeatMode, .one)
+        player.toggleRepeat(); player.seek(actual-0.25)
+        try await wait({ player.current?.id == songs[1].id }, seconds: 8)
     }
     func testLastSongStopsInsteadOfKeepingPauseIconAtRoundedEnd() async throws {
         let (_, player, songs, _, actual, items) = try await setup(count: 1)

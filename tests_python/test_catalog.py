@@ -5,6 +5,10 @@ from unittest.mock import Mock, patch
 import types
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Python"))
+import visitors
+
+visitors.location = lambda: None  # Never write to this computer's home folder.
 spec = importlib.util.spec_from_file_location("catalog", Path(__file__).resolve().parents[1] / "Python/music_catalog.py")
 catalog = importlib.util.module_from_spec(spec); spec.loader.exec_module(catalog)
 
@@ -28,7 +32,7 @@ class CatalogTests(unittest.TestCase):
             def __exit__(self, *args): pass
             def request(self, *args, **kwargs): pass
         class API:
-            def __init__(self, **kwargs): self.language = kwargs["language"]
+            def __init__(self, **kwargs): self.language = kwargs["language"]; self.params = "?alt=json"
             def get_home(self, limit):
                 return [{"title": "Public", "contents": [{"browseId": "MPREb_album"}, {"browseId": "UCartist"}, {"browseId": "MPREb_album"}]}]
             def search(self, query, filter, limit):
@@ -42,7 +46,7 @@ class CatalogTests(unittest.TestCase):
         line = types.SimpleNamespace(text="Demo", start_time=1250, end_time=2000)
         invalid = types.SimpleNamespace(text="Skip", start_time=2000, end_time=1000)
         ident = "01234567890"
-        api = Mock()
+        api = Mock(params="")
         api.get_watch_playlist.return_value = {"tracks": [{"videoId": "different01"}], "lyrics": "MPLYt_demo"}
         self.assertIsNone(catalog.song_lyrics(api, ident))
         api.get_lyrics.assert_not_called()
@@ -52,8 +56,79 @@ class CatalogTests(unittest.TestCase):
                          {"lines": [{"text": "Demo", "start": 1.25, "end": 2.0}], "source": "Demo source"})
         api.get_lyrics.assert_called_once_with("MPLYt_demo", timestamps=True)
 
+    def test_lyrics_ask_only_for_what_is_shown(self):
+        ident, sent = "01234567890", []
+        def tab(**values): return {"tabRenderer": values}
+        def answer(row, *tabs):
+            queue = tab(content={"musicQueueRenderer": {"content": {"playlistPanelRenderer": {"contents": [row]}}}})
+            return {"contents": {"singleColumnMusicWatchNextResultsRenderer": {"tabbedRenderer": {"watchNextTabbedResultsRenderer": {"tabs": [queue, *tabs]}}}}}
+        song = {"playlistPanelVideoRenderer": {"videoId": ident}}
+        page = {"browseEndpoint": {"browseId": "MPLYt_demo"}}
+        api = Mock(params="?alt=json")
+        def send(endpoint, body): sent.append(api.params); return reply
+        api._send_request.side_effect = send
+        for reply, expected in [(answer(song, tab(endpoint=page)), (ident, "MPLYt_demo")),
+                                (answer({"playlistPanelVideoWrapperRenderer": {"primaryRenderer": song}}, tab(endpoint=page)), (ident, "MPLYt_demo")),
+                                (answer(song, tab(endpoint=page, unselectable=True)), (ident, None))]:
+            self.assertEqual(catalog.lyrics_page(api, ident), expected)
+        api.get_watch_playlist.assert_not_called()
+        self.assertEqual(sent, ["?alt=json&$fields=" + catalog.WATCH_FIELDS] * 3); self.assertEqual(api.params, "?alt=json")
+        reply = {"contents": {}}
+        api.get_watch_playlist.return_value = {"tracks": [{"videoId": ident}], "lyrics": "MPLYt_old"}
+        self.assertEqual(catalog.lyrics_page(api, ident), (ident, "MPLYt_old"), "An unknown layout is read the long way")
+
+    def test_a_refused_shortcut_asks_for_everything(self):
+        api, sent = Mock(params="?alt=json"), []
+        def ask():
+            sent.append(api.params)
+            if "$fields" in api.params: raise RuntimeError("Server returned HTTP 400")
+            return "everything"
+        self.assertEqual(catalog.trimmed(api, "contents", ask), "everything")
+        self.assertEqual(sent, ["?alt=json&$fields=contents", "?alt=json"])
+
+    def test_the_player_answer_replaces_a_request_for_loudness_and_length(self):
+        answer = {"playerConfig": {"audioConfig": {"trackAbsoluteLoudnessLkfs": -15.99}},
+                  "streamingData": {"adaptiveFormats": [{"itag": 140, "mimeType": "audio/mp4", "approxDurationMs": "213573"}]}}
+        with patch.dict(sys.modules, {"requests": None}):
+            result = catalog.playback_metadata("01234567890", "140", answer)
+            self.assertAlmostEqual(result["loudness_db"], -8.99); self.assertEqual(result["audio_duration"], 213.573)
+            for incomplete in (None, {}, {**answer, "streamingData": {}}, {**answer, "playerConfig": {}}):
+                self.assertIsNone(catalog.known_metadata(incomplete, "140"))
+
+    def test_youtube_music_introduces_a_visitor_only_once(self):
+        visitors._known = {}
+        self.addCleanup(lambda: setattr(visitors, "_known", {}))
+        class API:
+            made = []
+            def __init__(self, **kwargs): self.params = ""; self.made.append(self)
+            def get_search_suggestions(self, query):
+                if query == "broken": raise RuntimeError("Server returned HTTP 400")
+                self.__dict__.setdefault("base_headers", {"X-Goog-Visitor-Id": "music-1"}); return [query]
+        helpers = types.SimpleNamespace(initialize_headers=dict)
+        with self.fake(), patch.dict(sys.modules, {"ytmusicapi": types.SimpleNamespace(YTMusic=API), "ytmusicapi.helpers": helpers}):
+            for query in ("a", "b"):
+                self.assertEqual(catalog.dispatch({"op": "suggestions", "query": query})["suggestions"], [query])
+            self.assertEqual(API.made[1].base_headers, {"X-Goog-Visitor-Id": "music-1"})
+            self.assertEqual(API.made[1].params, "&prettyPrint=false")
+            with self.assertRaises(RuntimeError): catalog.dispatch({"op": "suggestions", "query": "broken"})
+        self.assertIsNone(visitors.get("music"), "A visitor that may be the problem is replaced")
+
+    def test_visitors_survive_a_restart_for_a_week(self):
+        import tempfile
+        self.addCleanup(lambda: setattr(visitors, "_known", {}))
+        with tempfile.TemporaryDirectory() as folder, patch.object(visitors, "location", lambda: folder + "/visitors.json"):
+            visitors._known = None; self.assertIsNone(visitors.get("stream"))
+            visitors.put("stream", "one"); visitors._known = None
+            self.assertEqual(visitors.get("stream"), "one")
+            later = visitors.time.time() + visitors.LIFETIME
+            with patch.object(visitors.time, "time", return_value=later): self.assertIsNone(visitors.get("stream"))
+            visitors.put("stream", None); visitors._known = None
+            self.assertIsNone(visitors.get("stream"))
+            Path(folder, "visitors.json").write_text("[broken")
+            visitors._known = None; self.assertIsNone(visitors.get("stream"))
+
     def test_lyrics_with_no_timing_are_returned_as_text(self):
-        api = Mock()
+        api = Mock(params="")
         api.get_watch_playlist.return_value = {"tracks": [{"videoId": "01234567890"}], "lyrics": "MPLYt_demo"}
         api.get_lyrics.return_value = {"lyrics": "Demo", "hasTimestamps": False}
         self.assertEqual(catalog.song_lyrics(api, "01234567890"), {"text": "Demo", "source": None})

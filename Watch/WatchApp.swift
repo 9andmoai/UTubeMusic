@@ -45,20 +45,7 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
             WCSession.default.delegate = self
             WCSession.default.activate()
         }
-        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                let position = self.player.currentTime().seconds
-                if position.isFinite { self.elapsed = position }
-                self.playing = self.player.rate > 0
-                if self.playing, let item = self.current, item.category == .podcast, position.isFinite, position >= 1 {
-                    let key = item.resumeKey
-                    if abs(position - UserDefaults.standard.double(forKey: key)) >= 3 {
-                        UserDefaults.standard.set(position, forKey: key)
-                    }
-                }
-            }
-        }
+        followPosition(every: 1)
         finished = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             let item = note.object as? AVPlayerItem
             Task { @MainActor in
@@ -67,6 +54,33 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
                     UserDefaults.standard.removeObject(forKey: download.resumeKey)
                 }
                 self.next()
+            }
+        }
+    }
+
+    /// Nobody watches the position while the wrist is down.
+    func setActive(_ active: Bool) {
+        followPosition(every: active ? 1 : 4)
+        update()
+    }
+    private func followPosition(every seconds: Double) {
+        if let observer { player.removeTimeObserver(observer) }
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: seconds, preferredTimescale: 600), queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.update()
+            }
+        }
+    }
+    // Publishing an unchanged value would redraw the whole screen.
+    private func update() {
+        let position = player.currentTime().seconds, moving = player.rate > 0
+        if position.isFinite, elapsed != position { elapsed = position }
+        if playing != moving { playing = moving }
+        if moving, let item = current, item.category == .podcast, position.isFinite, position >= 1 {
+            let key = item.resumeKey
+            if abs(position - UserDefaults.standard.double(forKey: key)) >= 3 {
+                UserDefaults.standard.set(position, forKey: key)
             }
         }
     }
@@ -153,6 +167,7 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
 
     func seek(_ offset: Double) {
         guard let current else { return }
+        update()
         let seconds = min(current.duration, max(0, elapsed + offset))
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
     }
@@ -171,6 +186,7 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     func previousSong() {
+        update()
         if elapsed < 3, let index = queueIndex, index > 0 {
             load(queue[index - 1])
         } else {
@@ -288,6 +304,7 @@ private final class WatchPlayer: NSObject, ObservableObject, WCSessionDelegate {
 @MainActor
 struct UTubeMusicWatchApp: App {
     @StateObject private var store = WatchPlayer()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -339,7 +356,7 @@ struct UTubeMusicWatchApp: App {
                     }
                     if let error = store.error { Text(error).font(.footnote) }
                 }.navigationTitle("ダウンロード")
-            }
+            }.onChange(of: scenePhase) { _, phase in store.setActive(phase == .active) }
         }
     }
 

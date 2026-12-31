@@ -3,7 +3,9 @@ import AVFoundation
 /// Detect only a near-silent prefix; never remove internal pauses or rewrite audio.
 enum IntroSilence {
     static let scanSeconds = 8.0
-    static let prefixLimit = 262144
+    // Most songs start at once, and four seconds are enough to hear it. The limit holds the whole scan at 128 kbps.
+    static let firstPart = 65536
+    static let prefixLimit = 163840
     static var cacheDirectory: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("UTubeMusic-Intro", isDirectory: true)
     }
@@ -52,11 +54,11 @@ enum IntroSilence {
         guard let packets = AACPrefix.adts(data) else { return nil }
         do { try packets.write(to: url); return try await read(url) } catch { return nil }
     }
-    static func validPrefix(_ response: HTTPURLResponse) -> Bool {
+    static func validPrefix(_ response: HTTPURLResponse, from start: Int = 0) -> Bool {
         guard response.statusCode == 206, response.url?.scheme == "https",
               response.url?.host?.hasSuffix(".googlevideo.com") == true,
               let range = AudioTransfer.parseRange(response.value(forHTTPHeaderField: "Content-Range") ?? "") else { return false }
-        return range.start == 0 && range.end < prefixLimit
+        return range.start == start && range.end < prefixLimit
     }
     static func remote(_ url: URL, headers: [String: String]) async -> Double? {
         guard url.scheme == "https", url.host?.hasSuffix(".googlevideo.com") == true else { return nil }
@@ -65,26 +67,39 @@ enum IntroSilence {
         config.timeoutIntervalForRequest = 5; config.timeoutIntervalForResource = 6
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: url)
-        for (key,value) in headers where ["user-agent", "referer", "origin", "accept", "accept-language"].contains(key.lowercased()) { request.setValue(value, forHTTPHeaderField: key) }
-        request.setValue("bytes=0-\(prefixLimit - 1)", forHTTPHeaderField: "Range")
-        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return await scan { start, end in
+            var request = URLRequest(url: url)
+            for (key,value) in headers where ["user-agent", "referer", "origin", "accept", "accept-language"].contains(key.lowercased()) { request.setValue(value, forHTTPHeaderField: key) }
+            request.setValue("bytes=\(start)-\(end - 1)", forHTTPHeaderField: "Range")
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            let (stream, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse, validPrefix(http, from: start) else { return nil }
+            var part = Data(); part.reserveCapacity(end - start)
+            for try await byte in stream {
+                if part.count >= end - start { break }
+                if part.count % 4096 == 0 { try Task.checkCancellation() }
+                part.append(byte)
+            }
+            return part
+        }
+    }
+    /// Fetch the first seconds, and the rest of the scan only when they are silent.
+    static func scan(_ fetch: (_ start: Int, _ end: Int) async throws -> Data?) async -> Double? {
+        var bytes = Data()
+        for end in [firstPart, prefixLimit] {
+            guard let part = try? await fetch(bytes.count, end), !part.isEmpty, !Task.isCancelled else { return nil }
+            bytes.append(part)
+            if let offset = await detect(bytes) { return offset }
+            if bytes.count < end { return nil } // The whole song was shorter.
+        }
+        return nil
+    }
+    private static func detect(_ bytes: Data) async -> Double? {
         guard let temporary = try? temporaryURL("m4a") else { return nil }
         defer { try? FileManager.default.removeItem(at: temporary) }
-        do {
-            let (stream, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse, validPrefix(http) else { return nil }
-            var bytes = Data(); bytes.reserveCapacity(prefixLimit)
-            for try await byte in stream {
-                if bytes.count >= prefixLimit { break }
-                if bytes.count % 4096 == 0 { try Task.checkCancellation() }
-                bytes.append(byte)
-            }
-            try Task.checkCancellation()
-            try bytes.write(to: temporary)
-            if let offset = try? await read(temporary) { return offset }
-            return await readPrefix(bytes)
-        } catch { return nil }
+        guard (try? bytes.write(to: temporary)) != nil else { return nil }
+        if let offset = try? await read(temporary) { return offset }
+        return await readPrefix(bytes)
     }
 }
 

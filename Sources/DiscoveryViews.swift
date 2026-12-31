@@ -35,7 +35,7 @@ struct CatalogArtwork: View {
     var body: some View {
         Group {
             if let value = item.thumbnail, let url = URL(string: value) {
-                ArtworkImage(url: url) { placeholder }
+                ArtworkImage(url: url, size: size) { placeholder }
             } else { placeholder }
         }.frame(width: size, height: size).clipped().clipShape(RoundedRectangle(cornerRadius: item.kind == "album" ? 5 : 12)).accessibilityHidden(true)
     }
@@ -48,13 +48,14 @@ struct CatalogShelf: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title).font(.title3.bold())
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 16) {
+                // Load covers as they scroll into view. Every title keeps the same height, so the row does not jump.
+                LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(items) { item in
                         NavigationLink { RemoteCollectionView(item: item) } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 CatalogArtwork(item: item)
-                                Text(item.title).font(.subheadline.bold()).lineLimit(2)
-                                Text(item.kindLabel + " · " + item.subtitle).font(.caption).foregroundStyle(Palette.secondary).lineLimit(2)
+                                Text(item.title).font(.subheadline.bold()).lineLimit(2, reservesSpace: true)
+                                Text(item.kindLabel + " · " + item.subtitle).font(.caption).foregroundStyle(Palette.secondary).lineLimit(2, reservesSpace: true)
                             }.frame(width: 156, alignment: .leading).foregroundStyle(Palette.text)
                         }.buttonStyle(.plain)
                     }

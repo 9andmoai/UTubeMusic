@@ -93,8 +93,14 @@ final class PlayerStore: ObservableObject {
     private var playbackWatch: Task<Void, Never>?
     private var progress = PlaybackProgress()
     private var recoveryAttempts = 0
-    private var stableTicks = 0
+    private var stable = 0.0
     private var heard = 0.0
+    private var lastTick: TimeInterval?
+    /// With the screen off nobody watches the position. While sound flows, wake the phone less often.
+    private(set) var inBackground = false
+    private var watchInterval: Double {
+        inBackground && player.timeControlStatus == .playing && duration - elapsed > 10 ? 2 : 0.5
+    }
     private var lastStall: TimeInterval?
     private var sinceStall: Double? { lastStall.map { ProcessInfo.processInfo.systemUptime - $0 } }
     private var startedAutomatically = false
@@ -149,11 +155,14 @@ final class PlayerStore: ObservableObject {
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         do { try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) }
         catch { self.error = error.localizedDescription }
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.tick(time.seconds)
-            }
+        observeTime()
+        for (name, value) in [(UIApplication.didEnterBackgroundNotification, true), (UIApplication.willEnterForegroundNotification, false)] {
+            notifications.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.setBackground(value)
+                }
+            })
         }
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             Task { @MainActor in
@@ -185,6 +194,7 @@ final class PlayerStore: ObservableObject {
             Task { @MainActor in
                 guard let self, let item = note.object as? AVPlayerItem, item === self.onlineItem else { return }
                 self.lastStall = ProcessInfo.processInfo.systemUptime
+                if self.wantsPlayback { self.beginTransition() } // In silence iOS would suspend the app before the sound returns.
             }
         })
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] note in
@@ -194,6 +204,31 @@ final class PlayerStore: ObservableObject {
             }
         })
         configureCommands()
+    }
+    private func observeTime() {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        guard !inBackground else { return } // The playback watch is enough.
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.tick(time.seconds)
+            }
+        }
+    }
+    func setBackground(_ value: Bool) {
+        guard inBackground != value else { return }
+        inBackground = value
+        observeTime()
+        if player.currentItem != nil { tick(player.currentTime().seconds) }
+    }
+    /// In the background the position is up to two seconds old. Read it before using or showing it.
+    private func syncPosition() {
+        if inBackground, player.currentItem?.status == .readyToPlay { follow(player.currentTime().seconds) }
+    }
+    private func follow(_ seconds: Double) {
+        if let pendingSeek, ProcessInfo.processInfo.systemUptime > pendingSeek.deadline { self.pendingSeek = nil }
+        if seconds.isFinite, !needsStartPosition, !seekingStart, pendingSeek == nil { elapsed = max(0, seconds) }
     }
     func start(_ songs: [Song], at song: Song, shuffle: Bool = false, source: PlaybackSource = .library) {
         let available = songs.compactMap { candidate -> Song? in
@@ -287,14 +322,15 @@ final class PlayerStore: ObservableObject {
         if current != nil, current?.duration != value { current?.duration = value }
     }
     private func tick(_ seconds: Double) {
-        if let pendingSeek, ProcessInfo.processInfo.systemUptime > pendingSeek.deadline { self.pendingSeek = nil }
-        if seconds.isFinite, !needsStartPosition, !seekingStart, pendingSeek == nil { elapsed = max(0, seconds) }
+        follow(seconds)
         setPlaying(player.rate > 0)
         checkpoint()
         if player.timeControlStatus == .playing {
-            endTransition(); skippedFailures = 0; stableTicks += 1; heard += 0.5
-            if stableTicks == 60 { recoveryAttempts = 0 } // 30 seconds without trouble.
-        } else { stableTicks = 0 }
+            let now = ProcessInfo.processInfo.systemUptime, passed = max(0, now - (lastTick ?? now))
+            lastTick = now
+            endTransition(); skippedFailures = 0; stable += passed; heard += passed
+            if stable >= 30 { recoveryAttempts = 0 } // 30 seconds without trouble.
+        } else { stable = 0; lastTick = nil }
         prepareNext()
         refreshNowPlaying()
     }
@@ -356,13 +392,26 @@ final class PlayerStore: ObservableObject {
         var inspected = Set<String>()
         while let id = queue.advance(automatically: automatically) {
             guard inspected.insert(id).inserted else { break }
+            if automatically, id == current?.id, replay() { return }
             if let song = queuedSong(id), library.isPlayable(song) { load(song, automatic: automatically); return }
         }
         pause()
         if automatically { seek(duration) }
     }
+    /// Repeating a song needs neither a new link nor a second download.
+    private func replay() -> Bool {
+        guard let current, let item = player.currentItem, item === finishedItem, item !== failedItem, item.status == .readyToPlay else { return false }
+        // It may have been saved while it was playing. Then use the file.
+        if item === onlineItem, let saved = library.song(current.id), library.isAvailable(saved) { return false }
+        beginTransition()
+        playbackWatch?.cancel(); playbackWatch = nil
+        stable = 0; lastTick = nil; recoveryAttempts = 0; startedAutomatically = true
+        seek(currentStartOffset); play()
+        return true
+    }
     func previous() {
         preview.stop(resume: false)
+        syncPosition()
         let offset = currentStartOffset
         if elapsed > offset + 3 || queue.index == 0 { seek(offset); return }
         if let id = queue.previous(), let song = queuedSong(id), library.isPlayable(song) { load(song) }
@@ -451,7 +500,7 @@ final class PlayerStore: ObservableObject {
     private func load(_ song: Song, autoplay: Bool = true, resumeAt: Double? = nil, recovering: Bool = false, automatic: Bool = false) {
         if autoplay { beginTransition() }
         playbackWatch?.cancel(); playbackWatch = nil; wantsPlayback = false; setBuffering(false); progress.reset()
-        onlineItem = nil; onlineDurationObservation = nil; sourceAudioDuration = nil; finishedItem = nil; stableTicks = 0
+        onlineItem = nil; onlineDurationObservation = nil; sourceAudioDuration = nil; finishedItem = nil; stable = 0; lastTick = nil
         if !recovering {
             heard = 0; recoveryAttempts = 0; startedAutomatically = automatic
             if !automatic { skippedFailures = 0 }
@@ -576,7 +625,7 @@ final class PlayerStore: ObservableObject {
         return url
     }
     private static func streamRequest(_ id: String, podcast: Bool) -> [String: String] {
-        ["op": "resolve", "id": id, "allow_official_audio": podcast ? "0" : "1"]
+        ["op": "resolve", "id": id, "allow_official_audio": podcast ? "0" : "1", "links_only": "1"]
     }
     private func streamKey(_ id: String, podcast: Bool) -> String { (podcast ? "podcast " : "music ") + id }
     private func readyStream(_ key: String) -> ReadyStream? {
@@ -777,8 +826,10 @@ final class PlayerStore: ObservableObject {
         guard playbackWatch == nil, let item = player.currentItem else { return }
         playbackWatch = Task { [weak self, weak item] in
             while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+                let interval = self?.watchInterval ?? 0.5
+                do { try await Task.sleep(for: .seconds(interval), tolerance: .seconds(interval / 4)) } catch { return }
                 guard let self, let item, self.player.currentItem === item, self.wantsPlayback else { return }
+                if self.inBackground { self.tick(item.currentTime().seconds) }
                 if item === self.onlineItem { self.refreshOnlineTiming(item); self.loadAhead(item) }
                 self.setBuffering(self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
                 if self.buffering { self.beginTransition() }
@@ -814,6 +865,7 @@ final class PlayerStore: ObservableObject {
             abs(reported.duration - duration) > 0.01 || abs(expected - elapsed) > 1 { updateNowPlaying() }
     }
     private func updateNowPlaying() {
+        syncPosition()
         guard let current else { return }
         let moving = playing && !buffering
         reported = (current.id, duration, moving, elapsed, ProcessInfo.processInfo.systemUptime)

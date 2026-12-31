@@ -61,12 +61,12 @@ struct HomeScreenView: View {
                 if !library.songs.isEmpty {
                     SectionTitle(title: "最近保存した曲")
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 16) {
+                        LazyHStack(alignment: .top, spacing: 16) {
                             ForEach(Array(library.songs.prefix(10))) { song in
                                 Button { player.start(library.songs, at: song) } label: {
                                     VStack(alignment: .leading, spacing: 9) {
                                         SongArtwork(song: song, size: 146, radius: 12)
-                                        Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                        Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true)
                                         Text(song.artist).font(.caption).foregroundStyle(Palette.secondary).lineLimit(1)
                                     }.frame(width: 146, alignment: .leading).foregroundStyle(Palette.text)
                                 }.buttonStyle(.plain)
@@ -86,7 +86,11 @@ struct HomeScreenView: View {
                         Button("再読み込み") { Task { await catalog.home(refresh: true) } }.frame(minHeight: 44)
                     }
                 }
-                ForEach(catalog.sections) { section in CatalogShelf(title: section.title, items: section.items) }
+                if !catalog.sections.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 26) {
+                        ForEach(catalog.sections) { section in CatalogShelf(title: section.title, items: section.items) }
+                    }
+                }
                 if !catalog.loading && catalog.sections.isEmpty && catalog.error == nil {
                     Text("公開のおすすめは、地域や取得時点によって表示されないことがあります。検索からプレイリストやアルバムを探せます。")
                         .font(.subheadline).foregroundStyle(Palette.secondary)

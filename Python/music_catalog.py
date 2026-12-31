@@ -5,27 +5,84 @@ import time
 import unicodedata
 import urllib.parse
 
+import visitors
+
 
 _playback_metadata_cache = OrderedDict()
+_TABS = "contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs.tabRenderer"
+_ROW = "playlistPanelVideoRenderer.videoId"
+WATCH_FIELDS = (f"{_TABS}(unselectable,endpoint.browseEndpoint.browseId,content.musicQueueRenderer.content.playlistPanelRenderer"
+                f".contents({_ROW},playlistPanelVideoWrapperRenderer.primaryRenderer.{_ROW}))")
 
 
-def playback_metadata(ident, format_id=None):
+def connect(session, timeout, language="en", location=""):
+    """Open YouTube Music as the visitor it already knows, and without indentation in its answers."""
+    from ytmusicapi import YTMusic
+    import certifi
+    from functools import partial
+    session.trust_env = False
+    session.verify = certifi.where()
+    session.request = partial(session.request, timeout=timeout)
+    api = YTMusic(requests_session=session, language=language, location=location)
+    api.params += "&prettyPrint=false"
+    known = visitors.get("music")
+    if known:
+        from ytmusicapi.helpers import initialize_headers
+        headers = initialize_headers()
+        headers["X-Goog-Visitor-Id"] = known
+        api.__dict__["base_headers"] = headers  # A cached property that otherwise downloads the front page.
+    return api
+
+
+def remember_visitor(api):
+    headers = api.__dict__.get("base_headers") or {}
+    if headers.get("X-Goog-Visitor-Id"):
+        visitors.put("music", headers["X-Goog-Visitor-Id"])
+
+
+def trimmed(api, fields, ask):
+    """Ask for part of an answer, and for all of it if YouTube does not agree."""
+    started, before = time.monotonic(), api.params
+    try:
+        api.params = before + "&$fields=" + fields
+        return ask()
+    except Exception:
+        if time.monotonic() - started > 4:
+            raise  # The connection is the problem. Do not ask for even more.
+    finally:
+        api.params = before
+    return ask()
+
+
+def known_metadata(answer, format_id):
+    """The player already names the exact length and loudness of the audio it hands out."""
+    import math
+    try:
+        # YouTube Music counts from -7 LKFS. Keep its scale, which the app has always used.
+        loudness = float(answer["playerConfig"]["audioConfig"]["trackAbsoluteLoudnessLkfs"]) + 7
+    except (KeyError, TypeError, ValueError):
+        return None
+    duration = audio_duration(answer, format_id)
+    if duration is None or not math.isfinite(loudness) or not -60 <= loudness <= 60:
+        return None
+    return {"loudness_db": loudness, "audio_duration": duration}
+
+
+def playback_metadata(ident, format_id=None, answer=None):
     """Reuse timing and loudness, never the signed stream URLs."""
+    if known := known_metadata(answer, format_id):
+        return known
     key = (ident, format_id)
     cached = _playback_metadata_cache.pop(key, None)
     if cached and cached[0] > time.monotonic():
         _playback_metadata_cache[key] = cached
         return cached[1].copy()
     try:
-        from ytmusicapi import YTMusic
         import requests
-        import certifi
-        from functools import partial
         with requests.Session() as session:
-            session.trust_env = False
-            session.verify = certifi.where()
-            session.request = partial(session.request, timeout=3)
-            data = YTMusic(requests_session=session).get_song(ident)
+            api = connect(session, 3)
+            data = api.get_song(ident)
+            remember_visitor(api)
             result = {"loudness_db": loudness_value(data), "audio_duration": audio_duration(data, format_id)}
             if any(value is not None for value in result.values()):
                 _playback_metadata_cache[key] = (time.monotonic() + 3600, result)
@@ -188,27 +245,40 @@ def official_audio_candidate(api, ident):
 
 
 def find_official_audio(ident):
-    from ytmusicapi import YTMusic
-    import certifi
     import requests
-    from functools import partial
     with requests.Session() as session:
-        session.trust_env = False
-        session.verify = certifi.where()
-        session.request = partial(session.request, timeout=5)
-        return official_audio_candidate(YTMusic(requests_session=session, location="JP"), ident)
+        return official_audio_candidate(connect(session, 5, location="JP"), ident)
+
+
+def lyrics_page(api, ident):
+    """The song that YouTube would play for this ID, and the page with its lyrics. Under 1 KB instead of 120."""
+    def ask():
+        answer = api._send_request("next", {"videoId": ident})
+        tabs = [tab["tabRenderer"] for tab in
+                answer["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"]]
+        row = tabs[0]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"]["contents"][0]
+        row = row["playlistPanelVideoWrapperRenderer"]["primaryRenderer"] if "playlistPanelVideoWrapperRenderer" in row else row
+        pages = [tab.get("endpoint", {}).get("browseEndpoint", {}).get("browseId", "") for tab in tabs if "unselectable" not in tab]
+        return row["playlistPanelVideoRenderer"]["videoId"], next((page for page in pages if page.startswith("MPLY")), None)
+    started = time.monotonic()
+    try:
+        return trimmed(api, WATCH_FIELDS, ask)
+    except Exception:
+        if time.monotonic() - started > 4:
+            raise
+    watch = api.get_watch_playlist(videoId=ident, limit=1)
+    return ((watch.get("tracks") or [{}])[0].get("videoId"), watch.get("lyrics"))
 
 
 def song_lyrics(api, ident):
     if not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", ident):
         raise ValueError("YouTubeの曲を選んでください。")
-    watch = api.get_watch_playlist(videoId=ident, limit=1)
-    tracks = watch.get("tracks") or []
-    key = watch.get("lyrics")
+    played, key = lyrics_page(api, ident)
     # The endpoint can substitute a different recording. Its timing is not interchangeable.
-    if not tracks or tracks[0].get("videoId") != ident or not key:
+    if played != ident or not key:
         return None
-    result = api.get_lyrics(key, timestamps=True)
+    # Everything but the contents is theming: 4 KB instead of 144.
+    result = trimmed(api, "contents", lambda: api.get_lyrics(key, timestamps=True))
     if not result:
         return None
     raw = result.get("lyrics")
@@ -290,90 +360,99 @@ def follow_feed(api, kind, ident):
 
 
 def dispatch(request):
-    from ytmusicapi import YTMusic
-    import certifi
     import requests
-    from functools import partial
     with requests.Session() as session:
-        session.trust_env = False
-        session.verify = certifi.where()
         op = request["op"]
-        session.request = partial(session.request, timeout=5 if op == "lyrics" else 20)
         # The pinned parser currently misses filtered search shelves in Japanese.
         # Keep home headings Japanese; English metadata parsing preserves song titles.
-        api = YTMusic(requests_session=session, language="ja" if op == "home" else "en", location="JP")
-        if op == "follow_search":
-            kind = request.get("kind")
-            if kind not in ("podcast", "artist"):
-                raise ValueError("検索の種類を選んでください。")
-            query = str(request.get("query", "")).strip()[:160]
-            rows = api.search(query, filter=kind + "s", limit=15) if query else []
-            found = {entry["id"]: entry for raw in rows[:15] if (entry := follow_item(raw, kind))}
-            return {"ok": True, "follows": list(found.values())}
-        if op == "follow_feed":
-            kind = request.get("kind")
-            if kind not in ("podcast", "publisher", "artist"):
-                raise ValueError("フォロー先を確認してください。")
-            return follow_feed(api, kind, request.get("id", ""))
-        if op == "podcast_cover":
-            ident = request.get("id", "")
-            if not follow_item({"id": ident, "name": "source"}, "podcast"):
-                raise ValueError("番組IDを確認してください。")
-            data = api.get_podcast(ident, limit=1)
-            return {"ok": True, "cover": thumbnail(data)}
-        if op == "cover":
-            ident = collection_ref(request.get("id", ""))
-            data = api.get_album(ident) if ident.startswith("MPRE") else api.get_playlist(ident, limit=1)
-            return {"ok": True, "cover": thumbnail(data)}
-        if op == "lyrics":
-            return {"ok": True, "lyrics": song_lyrics(api, request.get("id"))}
-        if op == "suggestions":
-            query = str(request.get("query", "")).strip()[:100]
-            return {"ok": True, "suggestions": api.get_search_suggestions(query)[:8] if query and "://" not in query else []}
-        if op == "home":
-            sections = []
-            seen = set()
-            request_page = session.request
-            session.request = partial(request_page, timeout=8)  # Charts are extra; do not hold up the rest of Home.
-            chart = chart_section(api)
-            session.request = request_page
-            if chart:
-                sections.append(chart); seen.update(e["id"] for e in chart["items"])
-            for index, row in enumerate(api.get_home(limit=6)):
-                values = []
-                for raw in row.get("contents", []):
-                    entry = item(raw)
-                    if entry and entry["id"] not in seen:
-                        values.append(entry); seen.add(entry["id"])
-                if values:
-                    sections.append({"id": str(index), "title": row.get("title") or "見つける", "items": values[:20]})
-            return {"ok": True, "sections": sections}
-        if op == "catalog_search":
-            kind = request.get("kind")
-            if kind not in ("albums", "playlists"):
-                raise ValueError("アルバムかプレイリストを選んでください。")
-            offset = int(request.get("offset", 0))
-            if not 0 <= offset < 200:
-                raise ValueError("検索条件を変えて探してください。")
-            values = [v for raw in api.search(str(request.get("query", ""))[:200], filter=kind, limit=offset + 21) if (v := item(raw))]
-            return {"ok": True, "items": values[offset:offset + 20], "has_more": len(values) > offset + 20 and offset + 20 < 200, "next_offset": offset + 20}
-        if op == "collection":
-            ident = collection_ref(request.get("id", ""))
-            album = ident.startswith("MPRE")
-            data = api.get_album(ident) if album else api.get_playlist(ident, limit=1001)
-            tracks = data.get("tracks") or []
-            if len(tracks) > 1000 or int(data.get("trackCount") or len(tracks)) > 1000:
-                raise ValueError("1000曲を超えるリストです。小さいプレイリストに分けてください。")
-            songs, seen = [], set()
-            for track in tracks:
-                video = track.get("videoId", "") or ""
-                if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video) or track.get("isAvailable") is False or video in seen:
-                    continue
-                seen.add(video)
-                songs.append({"id": video, "title": track.get("title") or "タイトル不明",
-                              "artist": names(track.get("artists") or data.get("artists")) or "アーティスト不明",
-                              "duration": track.get("duration_seconds") or 0, "thumbnail": thumbnail(track) or thumbnail(data)})
-            return {"ok": True, "collection": {"id": ident, "kind": "album" if album else "playlist",
-                    "title": data.get("title") or "プレイリスト", "subtitle": names(data.get("artists") or data.get("author")),
-                    "thumbnail": thumbnail(data)}, "songs": songs, "unavailable": max(0, len(tracks) - len(songs))}
+        api = connect(session, 5 if op == "lyrics" else 20, language="ja" if op == "home" else "en", location="JP")
+        try:
+            return respond(api, session, request)
+        except (OSError, ValueError):
+            raise  # The connection or the request, not the visitor.
+        except Exception:
+            api.__dict__.pop("base_headers", None)
+            visitors.put("music", None)
+            raise
+        finally:
+            remember_visitor(api)
+
+
+def respond(api, session, request):
+    from functools import partial
+    op = request["op"]
+    if op == "follow_search":
+        kind = request.get("kind")
+        if kind not in ("podcast", "artist"):
+            raise ValueError("検索の種類を選んでください。")
+        query = str(request.get("query", "")).strip()[:160]
+        rows = api.search(query, filter=kind + "s", limit=15) if query else []
+        found = {entry["id"]: entry for raw in rows[:15] if (entry := follow_item(raw, kind))}
+        return {"ok": True, "follows": list(found.values())}
+    if op == "follow_feed":
+        kind = request.get("kind")
+        if kind not in ("podcast", "publisher", "artist"):
+            raise ValueError("フォロー先を確認してください。")
+        return follow_feed(api, kind, request.get("id", ""))
+    if op == "podcast_cover":
+        ident = request.get("id", "")
+        if not follow_item({"id": ident, "name": "source"}, "podcast"):
+            raise ValueError("番組IDを確認してください。")
+        data = api.get_podcast(ident, limit=1)
+        return {"ok": True, "cover": thumbnail(data)}
+    if op == "cover":
+        ident = collection_ref(request.get("id", ""))
+        data = api.get_album(ident) if ident.startswith("MPRE") else api.get_playlist(ident, limit=1)
+        return {"ok": True, "cover": thumbnail(data)}
+    if op == "lyrics":
+        return {"ok": True, "lyrics": song_lyrics(api, request.get("id"))}
+    if op == "suggestions":
+        query = str(request.get("query", "")).strip()[:100]
+        return {"ok": True, "suggestions": api.get_search_suggestions(query)[:8] if query and "://" not in query else []}
+    if op == "home":
+        sections = []
+        seen = set()
+        request_page = session.request
+        session.request = partial(request_page, timeout=8)  # Charts are extra; do not hold up the rest of Home.
+        chart = chart_section(api)
+        session.request = request_page
+        if chart:
+            sections.append(chart); seen.update(e["id"] for e in chart["items"])
+        for index, row in enumerate(api.get_home(limit=6)):
+            values = []
+            for raw in row.get("contents", []):
+                entry = item(raw)
+                if entry and entry["id"] not in seen:
+                    values.append(entry); seen.add(entry["id"])
+            if values:
+                sections.append({"id": str(index), "title": row.get("title") or "見つける", "items": values[:20]})
+        return {"ok": True, "sections": sections}
+    if op == "catalog_search":
+        kind = request.get("kind")
+        if kind not in ("albums", "playlists"):
+            raise ValueError("アルバムかプレイリストを選んでください。")
+        offset = int(request.get("offset", 0))
+        if not 0 <= offset < 200:
+            raise ValueError("検索条件を変えて探してください。")
+        values = [v for raw in api.search(str(request.get("query", ""))[:200], filter=kind, limit=offset + 21) if (v := item(raw))]
+        return {"ok": True, "items": values[offset:offset + 20], "has_more": len(values) > offset + 20 and offset + 20 < 200, "next_offset": offset + 20}
+    if op == "collection":
+        ident = collection_ref(request.get("id", ""))
+        album = ident.startswith("MPRE")
+        data = api.get_album(ident) if album else api.get_playlist(ident, limit=1001)
+        tracks = data.get("tracks") or []
+        if len(tracks) > 1000 or int(data.get("trackCount") or len(tracks)) > 1000:
+            raise ValueError("1000曲を超えるリストです。小さいプレイリストに分けてください。")
+        songs, seen = [], set()
+        for track in tracks:
+            video = track.get("videoId", "") or ""
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video) or track.get("isAvailable") is False or video in seen:
+                continue
+            seen.add(video)
+            songs.append({"id": video, "title": track.get("title") or "タイトル不明",
+                          "artist": names(track.get("artists") or data.get("artists")) or "アーティスト不明",
+                          "duration": track.get("duration_seconds") or 0, "thumbnail": thumbnail(track) or thumbnail(data)})
+        return {"ok": True, "collection": {"id": ident, "kind": "album" if album else "playlist",
+                "title": data.get("title") or "プレイリスト", "subtitle": names(data.get("artists") or data.get("author")),
+                "thumbnail": thumbnail(data)}, "songs": songs, "unavailable": max(0, len(tracks) - len(songs))}
     raise ValueError("未対応の操作です。")

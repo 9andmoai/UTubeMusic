@@ -7,13 +7,25 @@ import json
 import math
 import re
 import threading
+import time
 import urllib.parse
+
+import visitors
 
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 BOT_CHECK = "YouTubeが、この通信からの自動アクセスを一時的に止めています。しばらく待つか、Wi-Fiとモバイル通信を切り替えて再試行してください。"
 _setup = threading.Lock()
 _swap = threading.Lock()
 _session = None  # An idle visitor that receives whole songs. A call takes it out while using it.
+# The only client that currently serves whole songs without a login or a JavaScript challenge.
+STREAM = {"player_client": ["visionos"], "skip": ["hls", "dash"]}
+# With a known visitor the links alone are enough: 17 KB instead of 350.
+LINKS_ONLY = {"player_skip": ["webpage", "configs", "initial_data"]}
+# The parts of a search result that song() reads, or that tell live videos apart.
+_VIDEO = ("(itemSectionRenderer.contents.videoRenderer(videoId,title,lengthText,ownerText,longBylineText,shortBylineText,"
+          "thumbnail,thumbnailOverlays,badges,upcomingEventData,navigationEndpoint.commandMetadata),continuationItemRenderer)")
+SEARCH_FIELDS = ("responseContext.visitorData,contents.twoColumnSearchResultsRenderer.primaryContents.sectionListRenderer.contents"
+                 + _VIDEO + ",onResponseReceivedCommands.appendContinuationItemsAction.continuationItems" + _VIDEO)
 
 
 def client(options):
@@ -21,6 +33,38 @@ def client(options):
     with _setup:
         from yt_dlp import YoutubeDL
         return YoutubeDL(options)
+
+
+class Visitor:
+    """A downloader, and the anonymous visitor that YouTube takes it for."""
+
+    def __init__(self, options, ident=None):
+        self.ydl = client(options)
+        self.ident = ident
+        self.links_only = False
+        self.answers = {}
+        try:
+            extractor = self.ydl.get_info_extractor("Youtube")
+            ask = extractor._extract_player_response
+        except Exception:
+            return  # Without this look inside yt-dlp every song reads the watch page, as before.
+
+        def remember(name, video, *args, **values):
+            answer = ask(name, video, *args, **values)
+            if isinstance(answer, dict):
+                self.ident = values.get("visitor_data") or self.ident
+                self.answers[video] = answer
+            return answer
+        extractor._extract_player_response = remember
+
+    def prepare(self, links_only):
+        self.links_only = bool(links_only and self.ident)
+        self.answers = {}
+        extra = {**LINKS_ONLY, "visitor_data": [self.ident]} if self.links_only else {}
+        self.ydl.params["extractor_args"] = {"youtube": {**STREAM, **extra}}
+
+    def close(self):
+        self.ydl.close()
 
 
 def webkit_selftest():
@@ -182,42 +226,87 @@ def reaches_the_end(ydl, audio):
     return True
 
 
-def swap_session(ydl=None):
+def swap_session(visitor=None):
     """Swift abandons a call that stops answering, so two calls can overlap. They must never share a visitor."""
     global _session
     with _swap:
-        previous, _session = _session, ydl
+        previous, _session = _session, visitor
     return previous
 
 
-def close(ydl):
-    if ydl is not None:
+def close(visitor):
+    if visitor is not None:
         try:
-            ydl.close()
+            visitor.close()
         except Exception:
             pass
 
 
-def resolve(options, ident, allow_official_audio, describe):
-    """Measured in December 2026: about 27% of visitors were refused after the first megabyte.
+def resolve(options, ident, links_only, allow_official_audio, describe):
+    """Return the audio and what the player said about it.
 
+    Measured in December 2026: about 27% of visitors were refused after the first megabyte.
     The choice belongs to the visitor and does not change, so keep a visitor that receives whole
     songs and replace one that does not. This also makes fewer requests than a new visitor per song.
+
+    links_only skips the watch page. Playing needs nothing from it. A song that is being saved takes
+    its title from there, and a preview its chapters.
     """
+    started = time.monotonic()
     for attempt in range(5):
-        ydl = swap_session() or client(options)
+        visitor = swap_session() or Visitor(options, None if attempt else visitors.get("stream"))
+        visitor.prepare(links_only)
         good = False
         try:
-            audio = resolve_playback(ydl, ident, allow_official_audio, describe)
-            good = reaches_the_end(ydl, audio)
+            audio = resolve_playback(visitor.ydl, ident, allow_official_audio, describe)
+            good = reaches_the_end(visitor.ydl, audio)
             if good:
-                return audio
+                return audio, visitor.answers.get(audio.get("audio_source_id", ident))
+            visitors.put("stream", None)
         except ValueError:
-            good = True  # About the song, not the visitor.
-            raise
+            good = not visitor.links_only  # About the song, not the visitor.
+            if good:
+                raise
+        except Exception:
+            # After a long wait the connection is the problem. Do not ask for even more.
+            if not visitor.links_only or time.monotonic() - started > 8:
+                raise
         finally:
-            close(swap_session(ydl) if good else ydl)
-    return audio
+            if good:
+                visitors.put("stream", visitor.ident)  # Also replaces one that no longer works.
+            links_only = False  # Something was missing, so read everything from now on.
+            close(swap_session(visitor) if good else visitor)
+    return audio, None
+
+
+def find_songs(options, query, watch=None):
+    """Ask only for what the list shows: 21 KB instead of 640. Ask for everything if that finds nothing."""
+    def ask(extra, prepare=lambda ydl: None):
+        with client({**options, **extra}) as ydl:
+            prepare(ydl)
+            data = ydl.extract_info("https://www.youtube.com/watch?v=" + watch if watch else query, download=False)
+        return list(data.get("entries", [])) if data.get("_type") in ("playlist", "multi_video") else [data]
+
+    def trim(ydl):
+        extractor = ydl.get_info_extractor("YoutubeSearch")
+        download = extractor._download_json
+
+        def only_fields(url, *args, **values):
+            if url.endswith("/youtubei/v1/search"):
+                values["query"] = {**(values.get("query") or {}), "$fields": SEARCH_FIELDS}
+            return download(url, *args, **values)
+        extractor._download_json = only_fields
+
+    if not watch:
+        started = time.monotonic()
+        try:
+            entries = ask({"extractor_args": {"youtubetab": {"skip": ["webpage"]}}}, trim)
+            if entries:
+                return entries
+        except Exception:
+            if time.monotonic() - started > 8:
+                raise
+    return ask({})
 
 
 def dispatch(request_json):
@@ -268,9 +357,7 @@ def dispatch(request_json):
                 # consumes YouTube continuations, not an artificial first-20 limit.
                 options["playliststart"] = offset + 1
                 options["playlistend"] = offset + page_size + 1
-            with client(options) as ydl:
-                data = ydl.extract_info("https://www.youtube.com/watch?v=" + ident if ident else f"ytsearch{offset + page_size + 1}:" + query + " 音楽", download=False)
-            entries = list(data.get("entries", [])) if data.get("_type") in ("playlist", "multi_video") else [data]
+            entries = find_songs(options, f"ytsearch{offset + page_size + 1}:" + query + " 音楽", ident)
             has_more = not ident and len(entries) > page_size and offset + page_size < 1000
             consumed = min(len(entries), page_size)
             songs = []
@@ -289,13 +376,13 @@ def dispatch(request_json):
                                "next_offset": offset + consumed}, ensure_ascii=False)
         if op in ("resolve", "preview"):
             ident = video_id(str(request.get("id", "")))
-            # The only client that currently serves whole songs without a login or a JavaScript challenge.
-            options["extractor_args"] = {"youtube": {"player_client": ["visionos"]}}
-            result = {"ok": True, **resolve(options, ident, request.get("allow_official_audio") == "1",
-                                            preview_window if op == "preview" else lambda info: {})}
+            audio, answer = resolve(options, ident, op == "resolve" and request.get("links_only") == "1",
+                                    request.get("allow_official_audio") == "1",
+                                    preview_window if op == "preview" else lambda info: {})
+            result = {"ok": True, **audio}
             import music_catalog
             source = result.get("audio_source_id", ident)
-            result.update(music_catalog.playback_metadata(source, result.get("audio_format_id")))
+            result.update(music_catalog.playback_metadata(source, result.get("audio_format_id"), answer))
             return json.dumps(result, ensure_ascii=False)
         raise ValueError("未対応の操作です。")
     except Exception as exc:

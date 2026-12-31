@@ -7,6 +7,10 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Python"))
+import visitors as known
+
+known.location = lambda: None  # Never write to this computer's home folder.
 spec = importlib.util.spec_from_file_location("music_engine", Path(__file__).resolve().parents[1] / "Python/music_engine.py")
 engine = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(engine)
@@ -14,6 +18,9 @@ ID = "AbCdEf123_-"
 
 
 class EngineTests(unittest.TestCase):
+    def setUp(self):
+        known._known = {}
+
     def test_youtube_and_music_links(self):
         for value in [ID, "youtu.be/" + ID, "https://music.youtube.com/watch?v=" + ID,
                       "https://www.youtube.com/watch?v=" + ID + "&list=anything", "https://youtube.com/shorts/" + ID]:
@@ -53,7 +60,7 @@ class EngineTests(unittest.TestCase):
             def __init__(self, status): self.status = status
         visitors, info = [], self.info([self.format(filesize=size)])
         class FakeYDL:
-            def __init__(self, options): self.refused = refused[len(visitors)]; self.closed = False; self.options = options; visitors.append(self)
+            def __init__(self, options): self.refused = refused[len(visitors)]; self.closed = False; self.params = dict(options); visitors.append(self)
             def close(self): self.closed = True
             def extract_info(self, query, download): return info
             def urlopen(self, request):
@@ -75,7 +82,7 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(all(result["ok"] for result in results))
         self.assertEqual([visitor.closed for visitor in visitors], [True, True, False])
         self.assertEqual(visitors[0].range, "bytes=3999998-3999999")
-        self.assertEqual(visitors[0].options["extractor_args"], {"youtube": {"player_client": ["visionos"]}})
+        self.assertEqual(visitors[0].params["extractor_args"], {"youtube": {"player_client": ["visionos"], "skip": ["hls", "dash"]}})
 
     def test_stops_looking_for_a_better_visitor_and_skips_the_check_without_a_size(self):
         results, visitors = self.resolve_with([True] * 5)
@@ -85,7 +92,7 @@ class EngineTests(unittest.TestCase):
 
     def test_bot_check_is_explained_without_the_original_error(self):
         class FakeYDL:
-            def __init__(self, options): pass
+            def __init__(self, options): self.params = dict(options)
             def close(self): pass
             def extract_info(self, query, download): raise RuntimeError("Sign in to confirm you’re not a bot. token=abc")
         engine.swap_session()
@@ -98,7 +105,7 @@ class EngineTests(unittest.TestCase):
         stuck, release, visitors = threading.Event(), threading.Event(), []
         info = self.info([self.format()])
         class FakeYDL:
-            def __init__(self, options): self.users = 0; self.shared = False; self.closed = False; visitors.append(self)
+            def __init__(self, options): self.params = dict(options); self.users = 0; self.shared = False; self.closed = False; visitors.append(self)
             def close(self): self.closed = True
             def extract_info(self, query, download):
                 self.users += 1; self.shared |= self.users > 1
@@ -115,13 +122,90 @@ class EngineTests(unittest.TestCase):
             first = threading.Thread(target=engine.dispatch, args=(request,))
             first.start(); self.assertTrue(stuck.wait(10))
             self.assertTrue(json.loads(engine.dispatch(request))["ok"])
-            self.assertEqual(len(visitors), 2); self.assertIs(engine._session, visitors[1])
+            self.assertEqual(len(visitors), 2); self.assertIs(engine._session.ydl, visitors[1])
             release.set(); first.join(10)
-            self.assertIs(engine._session, visitors[0], "The visitor that finished last is kept")
+            self.assertIs(engine._session.ydl, visitors[0], "The visitor that finished last is kept")
             self.assertTrue(json.loads(engine.dispatch(request))["ok"])
         self.assertEqual(len(visitors), 2)
         self.assertEqual([v.closed for v in visitors], [False, True])
         self.assertFalse(any(v.shared for v in visitors))
+
+    def play(self, fails=lambda params: False):
+        """A downloader that YouTube tells who it is, as the real one does."""
+        made, info = [], self.info([self.format(format_id="140")])
+        answer = {"playerConfig": {"audioConfig": {"trackAbsoluteLoudnessLkfs": -9}},
+                  "streamingData": {"adaptiveFormats": [{"itag": 140, "mimeType": "audio/mp4", "approxDurationMs": "180500"}]}}
+        class Extractor:
+            def _extract_player_response(self, client, video, visitor_data=None): return answer
+        class FakeYDL:
+            def __init__(self, options): self.params = dict(options); self.extractor = Extractor(); self.asked = []; made.append(self)
+            def get_info_extractor(self, key): return self.extractor
+            def close(self): pass
+            def extract_info(self, query, download):
+                asked = self.params["extractor_args"]["youtube"]; self.asked.append(asked)
+                if fails(asked): raise RuntimeError("Not available")
+                self.extractor._extract_player_response("visionos", ID, visitor_data=asked.get("visitor_data", [f"new-{len(made)}"])[0])
+                return info
+        engine.swap_session()
+        self.addCleanup(engine.swap_session)
+        metadata = Mock(return_value={})
+        modules = {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem"),
+                   "music_catalog": types.SimpleNamespace(playback_metadata=metadata)}
+        def ask(**values):
+            with patch.dict(sys.modules, modules):
+                return json.loads(engine.dispatch(json.dumps({"op": "resolve", "id": ID, **values})))
+        return ask, made, metadata, answer
+
+    def test_a_known_visitor_plays_without_the_watch_page(self):
+        ask, made, metadata, answer = self.play()
+        self.assertTrue(ask(links_only="1")["ok"])
+        self.assertNotIn("player_skip", made[0].asked[0], "YouTube has to introduce a visitor first")
+        self.assertEqual(known.get("stream"), "new-1")
+        self.assertTrue(ask(links_only="1")["ok"])
+        self.assertEqual(made[0].asked[1]["player_skip"], ["webpage", "configs", "initial_data"])
+        self.assertEqual(made[0].asked[1]["visitor_data"], ["new-1"])
+        self.assertIs(metadata.call_args.args[2], answer)
+        for request in ({}, {"op": "preview", "links_only": "1"}):
+            self.assertTrue(ask(**request)["ok"])
+            self.assertNotIn("player_skip", made[0].asked[-1], "Saved titles and chapters come from the watch page")
+        engine.swap_session()  # The app starts again.
+        self.assertTrue(ask(links_only="1")["ok"])
+        self.assertEqual(made[1].asked[0]["visitor_data"], ["new-1"]); self.assertEqual(len(made), 2)
+
+    def test_everything_is_read_when_the_links_alone_do_not_work(self):
+        ask, made, _, _ = self.play(fails=lambda asked: "player_skip" in asked)
+        known.put("stream", "stale")
+        self.assertTrue(ask(links_only="1")["ok"])
+        self.assertEqual(["player_skip" in d.asked[0] for d in made], [True, False])
+        self.assertEqual(known.get("stream"), "new-2")
+
+    def test_a_slow_connection_is_not_blamed_on_the_visitor(self):
+        ask, made, _, _ = self.play(fails=lambda asked: True)
+        known.put("stream", "good")
+        with patch.object(engine.time, "monotonic", side_effect=[0, 20]):
+            self.assertFalse(ask(links_only="1")["ok"])
+        self.assertEqual(len(made), 1); self.assertEqual(known.get("stream"), "good")
+        self.assertFalse(ask(links_only="1")["ok"])  # No connection at all: both ways fail at once.
+        self.assertEqual(len(made), 3); self.assertEqual(known.get("stream"), "good")
+
+    def test_search_asks_for_the_visible_fields_and_falls_back(self):
+        class Extractor:
+            def _download_json(self, url, video, query=None): return query
+        for trimmed_result, attempts in (([{"id": ID}], 1), ([], 2)):
+            made = []
+            class FakeYDL:
+                def __init__(self, options): self.params = dict(options); self.extractor = Extractor(); made.append(self)
+                def __enter__(self): return self
+                def __exit__(self, *args): pass
+                def get_info_extractor(self, key): return self.extractor
+                def extract_info(self, query, download):
+                    self.query = self.extractor._download_json("https://www.youtube.com/youtubei/v1/search", "x", query={"key": "1"})
+                    return {"_type": "playlist", "entries": trimmed_result if "$fields" in self.query else [{"id": ID}, {"id": ID}]}
+            with patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL)}):
+                found = engine.find_songs({"quiet": True}, "ytsearch21:Song")
+            self.assertEqual(len(made), attempts); self.assertEqual(len(found), attempts)
+            self.assertEqual(made[0].query, {"key": "1", "$fields": engine.SEARCH_FIELDS})
+            self.assertEqual(made[-1].query.get("$fields"), engine.SEARCH_FIELDS if attempts == 1 else None)
 
     def test_no_fake_m4a_for_unsupported_format(self):
         for fmt in [self.format(ext="webm", acodec="opus"), self.format(protocol="m3u8_native"), self.format(has_drm=True), self.format(vcodec="h264")]:
@@ -249,11 +333,14 @@ class EngineTests(unittest.TestCase):
         calls = []
         info = self.info([self.format(abr=64), self.format(abr=128)])
         class FakeYDL:
-            def __init__(self, options): calls.append(options)
+            def __init__(self, options): self.params = dict(options); calls.append(options)
             def __enter__(self): return self
             def __exit__(self, *args): pass
+            def close(self): pass
             def extract_info(self, query, download):
                 calls.append((query, download)); return info
+        engine.swap_session()
+        self.addCleanup(engine.swap_session)
         with patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem")}):
             result = json.loads(engine.dispatch(json.dumps({"op": "preview", "id": ID})))
         self.assertTrue(result["ok"]); self.assertEqual(result["bitrate"], 128)

@@ -158,6 +158,24 @@ final class PlaybackContinuityTests: XCTestCase {
         try await wait("A stall must load more") { self.items[0].preferredForwardBufferDuration == 180 }
         try await wait("The next song must load more too") { self.items.count == 2 && self.items[1].preferredForwardBufferDuration == 180 }
     }
+    func testMusicContinuesAndKeepsItsPositionWithTheScreenOff() async throws {
+        let (_, player, songs) = try setup(3)
+        defer { player.pause() }
+        player.start(songs, at: songs[0])
+        try await wait("Playback must start") { player.playing && player.elapsed > 0 }
+        player.setBackground(true)
+        let before = player.elapsed
+        try await wait("The position must still be followed") { player.elapsed > before + 0.4 }
+        try await wait("The next song must follow by itself") { player.current?.id == songs[1].id && player.playing && player.elapsed > 0.4 }
+        XCTAssertEqual(Array(asked.prefix(2)), songs.prefix(2).map(\.id))
+        player.pause()
+        let paused = player.elapsed
+        player.setBackground(false)
+        XCTAssertEqual(player.elapsed, paused, accuracy: 0.1, "The paused position must be exact")
+        player.play()
+        try await wait("The screen must follow again") { player.elapsed > paused + 0.4 || player.current?.id == songs[2].id }
+        XCTAssertNil(player.error)
+    }
     func testChoosingASongInTheQueueKeepsTheRestOfTheQueue() async throws {
         let (_, player, songs) = try setup(4)
         defer { player.pause() }

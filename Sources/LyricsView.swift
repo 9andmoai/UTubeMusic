@@ -64,6 +64,25 @@ final class LyricsStore: ObservableObject {
     }
 }
 
+/// Nobody reads along while the screen is off. Load the lyrics of the song that plays when it comes back.
+private struct LyricsLoading: ViewModifier {
+    let lyrics: LyricsStore
+    @EnvironmentObject private var player: PlayerStore
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: player.lyricsSongID, initial: true) { _, id in
+                if !player.inBackground { lyrics.load(id) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                lyrics.load(player.lyricsSongID)
+            }
+    }
+}
+extension View {
+    func loadsLyrics(_ lyrics: LyricsStore) -> some View { modifier(LyricsLoading(lyrics: lyrics)) }
+}
+
 struct LyricsCard: View {
     let state: LyricsStore.State
     @ObservedObject var clock: PlaybackClock
@@ -159,7 +178,7 @@ struct LyricsView: View {
         }
         .foregroundStyle(Palette.text)
         .background(LinearGradient(colors: [Color(red: 0.28, green: 0.17, blue: 0.23), Palette.background], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
-        .onChange(of: player.lyricsSongID, initial: true) { _, id in lyrics.load(id) }
+        .loadsLyrics(lyrics)
         .appFeedback()
     }
 }
