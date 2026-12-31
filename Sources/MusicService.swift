@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
 import UIKit
-import os
+import Combine
 
 struct EngineSong: Decodable {
     let id: String
@@ -50,19 +50,30 @@ final class PythonService {
         }
     }
 
-    private let worker = DispatchQueue(label: "local.utubemusic.python", qos: .userInitiated)
-    // Starting a song must not wait behind Home, search or lyrics. Each queue stays serial.
-    private let streamWorker = DispatchQueue(label: "local.utubemusic.python.stream", qos: .userInitiated)
+    private let worker = EngineLane(label: "local.utubemusic.python")
+    // Starting a song must not wait behind Home, search or lyrics.
+    private let streamWorker = EngineLane(label: "local.utubemusic.python.stream")
     private let cache = NSCache<NSData, CachedResponse>()
     private let call: (String) throws -> String
     private let now: () -> TimeInterval
+    private let patience: (String) -> EngineLane.Patience
+
+    static func patience(_ op: String) -> EngineLane.Patience {
+        switch op {
+        case "resolve", "preview": return .init(turn: 25, attempts: 2) // The listener is waiting for sound.
+        case "selftest": return .init(turn: 120)
+        default: return .init(turn: 30, grace: 60) // A long list may take longer, but search goes on meanwhile.
+        }
+    }
 
     init(call: @escaping (String) throws -> String = { text in
         guard let path = Bundle.main.resourcePath else { throw AppFailure("音声取得エンジンを読み込めません。") }
         return try MusicPythonBridge.call(text, resourcePath: path)
-    }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+    }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         patience: @escaping (String) -> EngineLane.Patience = { PythonService.patience($0) }) {
         self.call = call
         self.now = now
+        self.patience = patience
         cache.countLimit = 128
         cache.totalCostLimit = 8 * 1024 * 1024
     }
@@ -81,42 +92,40 @@ final class PythonService {
         default: lifetime = 0
         }
         let skipIfCancelled = ["suggestions", "lyrics", "resolve", "preview", "cover", "podcast_cover"].contains(op)
-        let queue = ["resolve", "preview", "selftest"].contains(op) ? streamWorker : worker
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let lane = ["resolve", "preview", "selftest"].contains(op) ? streamWorker : worker
+        let job = EngineLane.Job(patience: patience(op)) {
+            if lifetime > 0, !refresh, let cached = self.cache.object(forKey: key), cached.expires > self.now() {
+                return cached.response
+            }
+            let output = try self.call(String(decoding: data, as: UTF8.self))
+            let response = try JSONDecoder().decode(EngineResponse.self, from: Data(output.utf8))
+            guard response.ok else { throw AppFailure(response.error ?? "曲を取得できませんでした。") }
+            // Stream URLs and their headers expire and must be resolved afresh.
+            if lifetime > 0, response.url == nil, response.headers == nil {
+                let ttl = op == "lyrics" && response.lyrics == nil ? 180 : lifetime
+                self.cache.setObject(CachedResponse(response, expires: self.now() + ttl),
+                                     forKey: key, cost: data.count + output.utf8.count)
+            }
+            return response
+        }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                queue.async {
-                    do {
-                        if skipIfCancelled, cancelled.withLock({ $0 }) { throw CancellationError() }
-                        if lifetime > 0, !refresh, let cached = self.cache.object(forKey: key), cached.expires > self.now() {
-                            continuation.resume(returning: cached.response)
-                            return
-                        }
-                        let output = try self.call(String(decoding: data, as: UTF8.self))
-                        let response = try JSONDecoder().decode(EngineResponse.self, from: Data(output.utf8))
-                        guard response.ok else { throw AppFailure(response.error ?? "曲を取得できませんでした。") }
-                        // Stream URLs and their headers expire and must be resolved afresh.
-                        if lifetime > 0, response.url == nil, response.headers == nil {
-                            let ttl = op == "lyrics" && response.lyrics == nil ? 180 : lifetime
-                            self.cache.setObject(CachedResponse(response, expires: self.now() + ttl),
-                                                 forKey: key, cost: data.count + output.utf8.count)
-                        }
-                        continuation.resume(returning: response)
-                    } catch { continuation.resume(throwing: error) }
-                }
+                lane.submit(job) { continuation.resume(with: $0) }
             }
         } onCancel: {
-            if skipIfCancelled { cancelled.withLock { $0 = true } }
+            if skipIfCancelled { lane.cancel(job) }
         }
     }
 }
 
-struct SaveJob: Identifiable {
+struct SaveJob: Identifiable, Codable, Equatable {
+    static let waiting = "保存待ち"
     let id: UUID
     var song: Song
     var fraction: Double = 0
-    var phase = "保存待ち"
+    var phase = SaveJob.waiting
     var error: String?
+    var cancelled = false
     var finished = false
     var playlistIDs: Set<UUID> = []
     var requiresRegistration = false
@@ -124,16 +133,66 @@ struct SaveJob: Identifiable {
 
 @MainActor
 final class MusicService: ObservableObject {
-    @Published var jobs: [SaveJob] = []
+    @Published private(set) var jobs: [SaveJob] = [] { didSet { rememberSoon() } }
+    @Published private(set) var offline = false
     @Published private(set) var repairing = false
     @Published private(set) var repairProgress: String?
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var interrupted: Set<UUID> = []
     private var suspended = false
     private var background = UIBackgroundTaskIdentifier.invalid
-    private let engine = PythonService.shared
+    private let request: ([String: String]) async throws -> EngineResponse
+    private var connectionWatch: AnyCancellable?
+    private var remembered: [SaveJob] = []
+    private var rememberTask: Task<Void, Never>?
+    private var queueFile: URL { library.root.appendingPathComponent("pending-saves.json") }
     let library: LibraryStore
-    init(library: LibraryStore) { self.library = library }
+
+    init(library: LibraryStore, connection: Connection? = nil,
+         request: @escaping ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) }) {
+        self.library = library
+        self.request = request
+        restore()
+        connectionWatch = (connection ?? Connection.shared).changes.sink { [weak self] online in
+            guard let self, self.offline == online else { return }
+            self.offline = !online; self.scheduleNext()
+        }
+    }
+
+    // MARK: Songs that still wait when the app ends
+
+    private func restore() {
+        guard !library.recoveryNeeded, let data = try? Data(contentsOf: queueFile),
+              let saved = try? JSONDecoder().decode([SaveJob].self, from: data) else { return }
+        remembered = saved
+        jobs = saved.filter { job in
+            guard job.song.hasYouTubeSource else { return false }
+            guard let song = library.song(job.song.id) else { return !job.requiresRegistration }
+            return !library.isAvailable(song)
+        }
+        // iOS can start the app in the background for the Watch. Saving needs the foreground, so wait for resume().
+        suspended = !jobs.isEmpty
+    }
+    /// Many songs are often added at once. Write the list once afterwards.
+    private func rememberSoon() {
+        guard rememberTask == nil else { return }
+        rememberTask = Task { [weak self] in
+            guard let self else { return }
+            self.remember()
+        }
+    }
+    private func remember() {
+        rememberTask = nil
+        guard !library.recoveryNeeded else { return }
+        let open = jobs.filter { !$0.finished && !$0.cancelled }.map { job in
+            var job = job
+            job.fraction = 0; job.phase = SaveJob.waiting
+            return job
+        }
+        guard open != remembered, let data = try? JSONEncoder().encode(open) else { return }
+        // Without this file the songs are still saved now. They are only forgotten when the app ends.
+        do { try data.write(to: queueFile, options: .atomic); remembered = open } catch {}
+    }
 
     func save(_ song: Song, favorite: Bool, playlistIDs: Set<UUID>) {
         if let existing = library.song(song.id), library.isAvailable(existing) {
@@ -177,9 +236,9 @@ final class MusicService: ObservableObject {
 
     func cancel(_ id: UUID) {
         interrupted.remove(id)
-        if let task = tasks[id] { task.cancel() }
-        else { update(id) { $0.error = "保存をキャンセルしました" } }
+        if let task = tasks[id] { task.cancel() } else { markCancelled(id) }
     }
+    private func markCancelled(_ id: UUID) { update(id) { $0.error = "保存をキャンセルしました"; $0.cancelled = true } }
     func cancelPending() {
         for job in jobs where !job.finished && job.error == nil { cancel(job.id) }
     }
@@ -199,7 +258,7 @@ final class MusicService: ObservableObject {
         UIApplication.shared.endBackgroundTask(finished)
     }
     private func scheduleNext() {
-        guard !repairing, !suspended, tasks.isEmpty, let job = jobs.first(where: { !$0.finished && $0.error == nil }) else { return }
+        guard !repairing, !suspended, !offline, tasks.isEmpty, let job = jobs.first(where: { !$0.finished && $0.error == nil }) else { return }
         tasks[job.id] = Task { await perform(job.id) }
     }
     func repairSavedSongs() async {
@@ -265,6 +324,8 @@ final class MusicService: ObservableObject {
         guard let job = jobs.first(where: { $0.id == id }) else { return }
         let fileName = UUID().uuidString + ".m4a"
         let destination = library.root.appendingPathComponent(fileName)
+        // One name for every unfinished song: the next one replaces what an ended app left behind.
+        let working = FileManager.default.temporaryDirectory.appendingPathComponent("saving.m4a")
         var artworkName: String?
         // Extraction requires the foreground. This assertion only grants a short grace period.
         background = UIApplication.shared.beginBackgroundTask(withName: "Finish saving music") { [weak self] in
@@ -284,30 +345,30 @@ final class MusicService: ObservableObject {
                 throw AppFailure("曲がライブラリから削除されています。")
             }
             update(id) { $0.phase = "音声を確認中" }
-            let response = try await engine.request(["op": "resolve", "id": job.song.id])
+            let response = try await request(["op": "resolve", "id": job.song.id])
             try Task.checkCancellation()
             guard let urlString = response.url, let url = URL(string: urlString),
                   url.scheme == "https", let host = url.host, host.hasSuffix(".googlevideo.com"),
                   let metadata = response.song, metadata.id == job.song.id else { throw AppFailure("音声の保存先を確認できませんでした。") }
             update(id) { $0.phase = "曲を保存中" }
-            try await AudioTransfer.download(url: url, headers: response.headers ?? [:], expected: response.bytes ?? 0, to: destination) { [weak self] progress in
+            try await AudioTransfer.download(url: url, headers: response.headers ?? [:], expected: response.bytes ?? 0, to: working) { [weak self] progress in
                 Task { @MainActor in self?.update(id) { $0.fraction = progress } }
             }
             try Task.checkCancellation()
             update(id) { $0.phase = "音声の再生時間を確認中" }
-            let duration = try await AudioTiming.read(destination).duration
+            let duration = try await AudioTiming.read(working).duration
             if metadata.duration.isFinite, metadata.duration > 0,
                abs(duration - metadata.duration) > max(2, metadata.duration * 0.02) {
                 throw AppFailure("取得元の曲と音声の長さが一致しません。再試行してください。")
             }
+            // Measure now, so the first playback starts at once.
+            update(id) { $0.phase = "音量を確認中" }
+            let loudness = try? await Loudness.read(working)
             if !job.requiresRegistration || library.song(job.song.id)?.artworkName == nil,
                let thumbnail = metadata.thumbnail, let url = URL(string: thumbnail), url.scheme == "https" {
                 // Artwork failure must not prevent listening. Cache it for offline use.
                 artworkName = await cacheArtwork(url)
             }
-            // Measure now, so the first playback starts at once.
-            update(id) { $0.phase = "音量を確認中" }
-            let loudness = try? await Loudness.read(destination)
             try Task.checkCancellation()
             let registered = library.song(job.song.id)
             if job.requiresRegistration && registered == nil {
@@ -324,14 +385,18 @@ final class MusicService: ObservableObject {
             song.artworkName = artworkName ?? song.artworkName
             song.audioTimingVersion = 1
             if let loudness { song.measuredLoudness = loudness; song.loudnessFileName = fileName }
+            try FileManager.default.moveItem(at: working, to: destination)
             song.bytes = (try FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
             try library.save(song, playlistIDs: latest.playlistIDs)
             update(id) { $0.song = song; $0.fraction = 1; $0.phase = "保存しました"; $0.finished = true }
         } catch {
-            try? FileManager.default.removeItem(at: destination)
+            for file in [working, destination] { try? FileManager.default.removeItem(at: file) }
             if let artworkName, let artwork = library.file(artworkName) { try? FileManager.default.removeItem(at: artwork) }
-            if interrupted.contains(id) { update(id) { $0.phase = "保存待ち"; $0.fraction = 0 }; return }
-            update(id) { $0.error = error is CancellationError || (error as? URLError)?.code == .cancelled ? "保存をキャンセルしました" : error.localizedDescription }
+            // Losing the connection must not use up the whole list. Continue when it returns.
+            if interrupted.contains(id) || (offline && !Task.isCancelled) {
+                update(id) { $0.phase = SaveJob.waiting; $0.fraction = 0 }
+            } else if Task.isCancelled || error is CancellationError { markCancelled(id) }
+            else { update(id) { $0.error = error.localizedDescription } }
         }
     }
     private func cacheArtwork(_ url: URL) async -> String? {

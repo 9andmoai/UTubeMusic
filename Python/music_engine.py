@@ -12,7 +12,8 @@ import urllib.parse
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 BOT_CHECK = "YouTubeが、この通信からの自動アクセスを一時的に止めています。しばらく待つか、Wi-Fiとモバイル通信を切り替えて再試行してください。"
 _setup = threading.Lock()
-_session = None  # Used only from the serial stream worker in Swift.
+_swap = threading.Lock()
+_session = None  # An idle visitor that receives whole songs. A call takes it out while using it.
 
 
 def client(options):
@@ -181,10 +182,16 @@ def reaches_the_end(ydl, audio):
     return True
 
 
-def end_session():
+def swap_session(ydl=None):
+    """Swift abandons a call that stops answering, so two calls can overlap. They must never share a visitor."""
     global _session
-    if _session is not None:
-        ydl, _session = _session, None
+    with _swap:
+        previous, _session = _session, ydl
+    return previous
+
+
+def close(ydl):
+    if ydl is not None:
         try:
             ydl.close()
         except Exception:
@@ -197,20 +204,19 @@ def resolve(options, ident, allow_official_audio, describe):
     The choice belongs to the visitor and does not change, so keep a visitor that receives whole
     songs and replace one that does not. This also makes fewer requests than a new visitor per song.
     """
-    global _session
     for attempt in range(5):
-        if _session is None:
-            _session = client(options)
+        ydl = swap_session() or client(options)
+        good = False
         try:
-            audio = resolve_playback(_session, ident, allow_official_audio, describe)
-            if reaches_the_end(_session, audio):
+            audio = resolve_playback(ydl, ident, allow_official_audio, describe)
+            good = reaches_the_end(ydl, audio)
+            if good:
                 return audio
         except ValueError:
-            raise  # About the song, not the visitor.
-        except Exception:
-            end_session()
+            good = True  # About the song, not the visitor.
             raise
-        end_session()
+        finally:
+            close(swap_session(ydl) if good else ydl)
     return audio
 
 
@@ -222,7 +228,7 @@ def dispatch(request_json):
             return json.dumps(music_catalog.dispatch(request), ensure_ascii=False)
         import certifi
         options = {"quiet": True, "no_warnings": True, "skip_download": True,
-                   "cachedir": False, "noplaylist": True, "socket_timeout": 25,
+                   "cachedir": False, "noplaylist": True, "socket_timeout": 12,
                    "retries": 1, "extractor_retries": 1, "nocheckcertificate": False,
                    "ca_certs": certifi.where()}
         op = request.get("op")

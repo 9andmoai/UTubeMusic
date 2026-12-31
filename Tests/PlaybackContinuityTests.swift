@@ -30,6 +30,8 @@ final class PlaybackContinuityTests: XCTestCase {
     private var asked: [String] = []
     private var probed = 0
     private var broken = Set<String>()
+    private lazy var connection = Connection(watching: false)
+    private var items: [AVPlayerItem] = []
     private var held: CheckedContinuation<Void, Never>?
     private var holdRequests = false
 
@@ -46,13 +48,16 @@ final class PlaybackContinuityTests: XCTestCase {
         try XCTUnwrap(values["regular"].flatMap { Data(base64Encoded: $0) }).write(to: audio)
         let songs = (1...count).map { Song(id: String(format: "%011d", $0), title: "Track \($0)", artist: "Test", duration: 3) }
         try library.addOnline(songs, favorite: false, playlistID: library.createPlaylist("List"))
-        let player = PlayerStore(library: library, introProbe: { [self] _, _ in probed += 1; return 0 }, request: { [self] request in
+        let player = PlayerStore(library: library, connection: connection, introProbe: { [self] _, _ in probed += 1; return 0 }, request: { [self] request in
             let id = request["id"] ?? ""
             asked.append(id)
             if holdRequests { await withCheckedContinuation { held = $0 } }
+            if !connection.online { throw AppFailure("No connection") }
             return try response(id)
         }, streamItem: { [self] url, _ in
-            AVPlayerItem(url: broken.contains(url.lastPathComponent) ? root.appendingPathComponent("missing.m4a") : audio)
+            let item = AVPlayerItem(url: broken.contains(url.lastPathComponent) ? root.appendingPathComponent("missing.m4a") : audio)
+            items.append(item)
+            return item
         })
         return (library, player, songs)
     }
@@ -118,6 +123,40 @@ final class PlaybackContinuityTests: XCTestCase {
         player.play()
         try await wait("Playback must start") { player.playing }
         XCTAssertEqual(asked, [songs[0].id])
+    }
+    func testWithoutAConnectionTheSongWaitsInsteadOfBeingSkipped() async throws {
+        let (_, player, songs) = try setup(3)
+        defer { player.pause() }
+        player.start(songs, at: songs[0])
+        try await wait("Playback must start") { player.playing }
+        broken = [songs[1].id]; connection.update(false)
+        try await wait("The problem must be reported") { player.error != nil }
+        XCTAssertEqual(player.current?.id, songs[1].id); XCTAssertFalse(player.playing)
+        XCTAssertTrue(try XCTUnwrap(player.error).contains("通信が切れている"))
+        broken = []; connection.update(true); player.play()
+        try await wait("Play must continue with this song") { player.playing && player.elapsed > 0 }
+        XCTAssertEqual(player.current?.id, songs[1].id)
+    }
+    func testWithoutAConnectionSavedSongsStillFollow() async throws {
+        let (library, player, songs) = try setup(3)
+        defer { player.pause() }
+        var saved = songs[2]; saved.fileName = "audio.m4a"
+        try library.save(saved, playlistIDs: [])
+        player.start(songs, at: songs[0])
+        try await wait("Playback must start") { player.playing }
+        broken = [songs[1].id]; connection.update(false)
+        try await wait("The saved song must play", seconds: 15) { player.current?.id == songs[2].id && player.playing }
+    }
+    func testAStallLoadsMoreOfThisSongAndTheNext() async throws {
+        let (_, player, songs) = try setup(2)
+        defer { player.pause() }
+        player.start(songs, at: songs[0])
+        XCTAssertTrue(items.isEmpty)
+        try await wait("Playback must start") { player.playing && self.items.count == 1 }
+        XCTAssertEqual(items[0].preferredForwardBufferDuration, 8, "A song that may be skipped loads little")
+        NotificationCenter.default.post(name: .AVPlayerItemPlaybackStalled, object: items[0])
+        try await wait("A stall must load more") { self.items[0].preferredForwardBufferDuration == 180 }
+        try await wait("The next song must load more too") { self.items.count == 2 && self.items[1].preferredForwardBufferDuration == 180 }
     }
     func testChoosingASongInTheQueueKeepsTheRestOfTheQueue() async throws {
         let (_, player, songs) = try setup(4)

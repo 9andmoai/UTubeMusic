@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import threading
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -59,8 +60,8 @@ class EngineTests(unittest.TestCase):
                 self.range = request.headers["Range"]
                 if self.refused: raise HTTPError(403)
                 return Mock()
-        engine.end_session()
-        self.addCleanup(engine.end_session)
+        engine.swap_session()
+        self.addCleanup(engine.swap_session)
         modules = {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem"),
                    "yt_dlp.networking": types.SimpleNamespace(Request=lambda url, headers, extensions: types.SimpleNamespace(url=url, headers=headers)),
                    "yt_dlp.networking.exceptions": types.SimpleNamespace(HTTPError=HTTPError),
@@ -87,11 +88,40 @@ class EngineTests(unittest.TestCase):
             def __init__(self, options): pass
             def close(self): pass
             def extract_info(self, query, download): raise RuntimeError("Sign in to confirm you’re not a bot. token=abc")
-        engine.end_session()
+        engine.swap_session()
         with patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem")}):
             result = json.loads(engine.dispatch(json.dumps({"op": "resolve", "id": ID})))
         self.assertEqual(result, {"ok": False, "error": engine.BOT_CHECK})
         self.assertIsNone(engine._session)
+
+    def test_a_call_that_stopped_answering_never_shares_its_visitor(self):
+        stuck, release, visitors = threading.Event(), threading.Event(), []
+        info = self.info([self.format()])
+        class FakeYDL:
+            def __init__(self, options): self.users = 0; self.shared = False; self.closed = False; visitors.append(self)
+            def close(self): self.closed = True
+            def extract_info(self, query, download):
+                self.users += 1; self.shared |= self.users > 1
+                if len(visitors) == 1 and not stuck.is_set():
+                    stuck.set(); release.wait(10)
+                self.users -= 1
+                return info
+        engine.swap_session()
+        self.addCleanup(engine.swap_session)
+        request = json.dumps({"op": "resolve", "id": ID})
+        modules = {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem"),
+                   "music_catalog": types.SimpleNamespace(playback_metadata=lambda *args: {})}
+        with patch.dict(sys.modules, modules):
+            first = threading.Thread(target=engine.dispatch, args=(request,))
+            first.start(); self.assertTrue(stuck.wait(10))
+            self.assertTrue(json.loads(engine.dispatch(request))["ok"])
+            self.assertEqual(len(visitors), 2); self.assertIs(engine._session, visitors[1])
+            release.set(); first.join(10)
+            self.assertIs(engine._session, visitors[0], "The visitor that finished last is kept")
+            self.assertTrue(json.loads(engine.dispatch(request))["ok"])
+        self.assertEqual(len(visitors), 2)
+        self.assertEqual([v.closed for v in visitors], [False, True])
+        self.assertFalse(any(v.shared for v in visitors))
 
     def test_no_fake_m4a_for_unsupported_format(self):
         for fmt in [self.format(ext="webm", acodec="opus"), self.format(protocol="m3u8_native"), self.format(has_drm=True), self.format(vcodec="h264")]:

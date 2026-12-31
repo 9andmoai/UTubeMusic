@@ -87,12 +87,16 @@ final class PlayerStore: ObservableObject {
     private let request: ([String: String]) async throws -> EngineResponse
     private let streamItem: (URL, [String: Any]) -> AVPlayerItem
     private let library: LibraryStore
+    private let connection: Connection
     @Published private(set) var buffering = false
     private var wantsPlayback = false
     private var playbackWatch: Task<Void, Never>?
     private var progress = PlaybackProgress()
     private var recoveryAttempts = 0
     private var stableTicks = 0
+    private var heard = 0.0
+    private var lastStall: TimeInterval?
+    private var sinceStall: Double? { lastStall.map { ProcessInfo.processInfo.systemUptime - $0 } }
     private var startedAutomatically = false
     private var skippedFailures = 0
     private weak var failedItem: AVPlayerItem?
@@ -133,7 +137,7 @@ final class PlayerStore: ObservableObject {
         preview.toggle(song, localURL: local)
     }
 
-    init(library: LibraryStore,
+    init(library: LibraryStore, connection: Connection? = nil,
          introProbe: @escaping (URL, [String: String]) async -> Double? = { await IntroSilence.remote($0, headers: $1) },
          request: @escaping ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) },
          streamItem: @escaping (URL, [String: Any]) -> AVPlayerItem = { AVPlayerItem(asset: AVURLAsset(url: $0, options: $1)) }) {
@@ -141,6 +145,7 @@ final class PlayerStore: ObservableObject {
         self.introProbe = introProbe
         self.request = request; self.streamItem = streamItem
         self.library = library
+        self.connection = connection ?? Connection.shared
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         do { try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default) }
         catch { self.error = error.localizedDescription }
@@ -174,6 +179,12 @@ final class PlayerStore: ObservableObject {
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
                 Task { @MainActor in self?.pause() }
+            }
+        })
+        notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: nil, queue: .main) { [weak self] note in
+            Task { @MainActor in
+                guard let self, let item = note.object as? AVPlayerItem, item === self.onlineItem else { return }
+                self.lastStall = ProcessInfo.processInfo.systemUptime
             }
         })
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] note in
@@ -281,7 +292,7 @@ final class PlayerStore: ObservableObject {
         setPlaying(player.rate > 0)
         checkpoint()
         if player.timeControlStatus == .playing {
-            endTransition(); skippedFailures = 0; stableTicks += 1
+            endTransition(); skippedFailures = 0; stableTicks += 1; heard += 0.5
             if stableTicks == 60 { recoveryAttempts = 0 } // 30 seconds without trouble.
         } else { stableTicks = 0 }
         prepareNext()
@@ -442,7 +453,7 @@ final class PlayerStore: ObservableObject {
         playbackWatch?.cancel(); playbackWatch = nil; wantsPlayback = false; setBuffering(false); progress.reset()
         onlineItem = nil; onlineDurationObservation = nil; sourceAudioDuration = nil; finishedItem = nil; stableTicks = 0
         if !recovering {
-            recoveryAttempts = 0; startedAutomatically = automatic
+            heard = 0; recoveryAttempts = 0; startedAutomatically = automatic
             if !automatic { skippedFailures = 0 }
         }
         preview.stop(resume: false)
@@ -599,8 +610,10 @@ final class PlayerStore: ObservableObject {
         return ready
     }
     /// Look up the next song during the last minute of this one, so it can start without a gap.
+    /// A poor connection needs more time.
     private func prepareNext() {
-        guard wantsPlayback, !resolvingOnline, duration > 0, duration - elapsed <= 60,
+        let poor = sinceStall.map { $0 < LoadAhead.recentStall } ?? false
+        guard wantsPlayback, !resolvingOnline, duration > 0, duration - elapsed <= (poor ? 180 : 60),
               let id = queue.upNext, let song = queuedSong(id), !library.isAvailable(song), song.onlineOnly == true else { return }
         let podcast = (queueSources[id] ?? playbackSource).isPodcast, key = streamKey(id, podcast: podcast)
         guard preparing?.key != key, readyStream(key) == nil else { return }
@@ -631,13 +644,15 @@ final class PlayerStore: ObservableObject {
         }
     }
     /// One broken song must not end the music. Give up after three in a row.
+    /// Without a connection every online song would fail, so stay at this one unless the next is saved.
     private func stopAfterFailure(_ message: String) {
-        if startedAutomatically, skippedFailures < 3, queue.repeatMode != .one, let current, let next = queue.upNext, next != current.id {
+        if startedAutomatically, skippedFailures < 3, queue.repeatMode != .one, let current, let next = queue.upNext, next != current.id,
+           connection.online || queuedSong(next).map(library.isAvailable) == true {
             skippedFailures += 1
             error = "「\(current.title)」を再生できなかったため、次の曲へ進みました。"
             self.next(automatically: true)
         } else {
-            pause(); error = message
+            pause(); error = connection.online ? message : "通信が切れているため、止めました。つながってから再生ボタンを押すと、続きから再生します。"
         }
     }
     private func loadOnline(_ song: Song, autoplay: Bool, recovering: Bool) {
@@ -704,7 +719,7 @@ final class PlayerStore: ObservableObject {
                         self.refreshOnlineTiming(item)
                     }
                 }
-                item.preferredForwardBufferDuration = 8
+                self.loadAhead(item)
                 self.player.replaceCurrentItem(with: item)
                 self.statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
                     Task { @MainActor in
@@ -725,6 +740,10 @@ final class PlayerStore: ObservableObject {
                 self.stopAfterFailure(error.localizedDescription)
             }
         }
+    }
+    private func loadAhead(_ item: AVPlayerItem) {
+        let seconds = LoadAhead.seconds(heard: heard, waiting: item !== player.currentItem || player.timeControlStatus != .playing, sinceStall: sinceStall)
+        if item.preferredForwardBufferDuration != seconds { item.preferredForwardBufferDuration = seconds }
     }
     private func refreshOnlineTiming(_ item: AVPlayerItem) {
         guard item === player.currentItem, item === onlineItem else { return }
@@ -760,24 +779,28 @@ final class PlayerStore: ObservableObject {
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
                 guard let self, let item, self.player.currentItem === item, self.wantsPlayback else { return }
-                if item === self.onlineItem { self.refreshOnlineTiming(item) }
+                if item === self.onlineItem { self.refreshOnlineTiming(item); self.loadAhead(item) }
                 self.setBuffering(self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
                 if self.buffering { self.beginTransition() }
                 let endpoint = item === self.onlineItem ? OnlineTiming.endpoint(stream: self.sourceAudioDuration, media: item.duration.seconds) : OnlineTiming.valid(self.duration)
-                let action = self.progress.observe(position: item.currentTime().seconds, endpoint: endpoint,
+                let loaded = item === self.onlineItem ? item.loadedTimeRanges.reduce(0) { $0 + $1.timeRangeValue.duration.seconds } : nil
+                let action = self.progress.observe(position: item.currentTime().seconds, endpoint: endpoint, loaded: loaded,
                     now: ProcessInfo.processInfo.systemUptime,
                     wantsPlayback: self.wantsPlayback && !self.preparingVolume && !self.preparingIntro && !self.preparingStartPosition,
                     recoveries: self.recoveryAttempts)
                 switch action {
                 case .finish: self.finishPlayback(item); return
-                case .recover:
+                case .recover, .failed:
                     guard item === self.onlineItem, let song = self.current else { continue }
+                    // A new link does not help without a connection. Keep waiting for it.
+                    guard self.connection.online else { self.progress.reset(); continue }
+                    self.lastStall = ProcessInfo.processInfo.systemUptime
+                    guard action == .recover else {
+                        self.stopAfterFailure("オンライン再生が進まないため停止しました。通信を確認して再生し直してください。"); return
+                    }
                     let position = max(0, item.currentTime().seconds)
                     self.recoveryAttempts += 1
                     self.load(song, resumeAt: position, recovering: true); return
-                case .failed:
-                    guard item === self.onlineItem else { continue }
-                    self.stopAfterFailure("オンライン再生が進まないため停止しました。通信を確認して再生し直してください。"); return
                 case .none: break
                 }
             }

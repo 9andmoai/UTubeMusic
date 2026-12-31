@@ -3,7 +3,7 @@
 
 @implementation MusicPythonBridge
 + (NSString *)call:(NSString *)request resourcePath:(NSString *)path error:(NSError **)error {
-    // Called from PythonService's two serial workers, never from the UI thread. The first call starts Python.
+    // Called from EngineLane's background threads, never from the UI thread. The first call starts Python.
     static BOOL initialized = NO;
     @synchronized (self) { if (!initialized) {
         PyPreConfig preconfig;

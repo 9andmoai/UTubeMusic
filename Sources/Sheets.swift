@@ -295,9 +295,9 @@ struct DownloadsView: View {
                                 }
                             } else {
                                 if job.fraction > 0 { ProgressView(value: job.fraction).tint(Palette.accent) }
-                                else if job.phase != "保存待ち" { ProgressView().tint(Palette.accent) }
+                                else if job.phase != SaveJob.waiting { ProgressView().tint(Palette.accent) }
                                 HStack {
-                                    Text(job.fraction > 0 ? "\(Int(job.fraction * 100))%" : job.phase == "保存待ち" ? "順番に保存します" : "処理中").font(.caption).foregroundStyle(Palette.secondary)
+                                    Text(job.fraction > 0 ? "\(Int(job.fraction * 100))%" : job.phase != SaveJob.waiting ? "処理中" : music.offline ? "通信待ち…" : "順番に保存します").font(.caption).foregroundStyle(Palette.secondary)
                                     Spacer()
                                     TextActionButton("キャンセル", font: .caption) { music.cancel(job.id) }
                                 }
