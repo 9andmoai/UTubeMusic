@@ -35,7 +35,7 @@ final class DataUsageTests: XCTestCase {
         func open() -> PythonService {
             PythonService(call: { _ in
                 calls += 1
-                return "{\"ok\":true,\"sections\":[{\"title\":\"Home \(calls)\",\"items\":[]}]}"
+                return "{\"ok\":true,\"sections\":[{\"id\":\"home\",\"title\":\"Home \(calls)\",\"items\":[]}]}"
             }, folder: folder)
         }
         func title(_ engine: PythonService, refresh: Bool = false) async throws -> String? {
