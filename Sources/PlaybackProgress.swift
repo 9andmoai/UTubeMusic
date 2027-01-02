@@ -35,7 +35,7 @@ struct PlaybackProgress {
     private var loaded: Double?
     private var changedAt = 0.0
     mutating func reset() { position = nil; loaded = nil; changedAt = 0 }
-    mutating func observe(position value: Double, endpoint: Double?, loaded arrived: Double? = nil, now: Double, wantsPlayback: Bool, recoveries: Int) -> Action {
+    mutating func observe(position value: Double, endpoint: Double?, loaded arrived: Double? = nil, now: Double, wantsPlayback: Bool, recoveries: Int, patience: Double = 12) -> Action {
         guard wantsPlayback, value.isFinite, value >= 0 else { reset(); return .none }
         if position == nil || abs(value-position!) > 0.015 {
             position = value; loaded = arrived; changedAt = now; return .none
@@ -46,7 +46,7 @@ struct PlaybackProgress {
         }
         let stalled = max(0, now-changedAt)
         if let end = OnlineTiming.valid(endpoint), value >= end-0.04, stalled >= 2 { return .finish }
-        if stalled >= 12 { return recoveries == 0 ? .recover : .failed }
+        if stalled >= patience { return recoveries == 0 ? .recover : .failed }
         return .none
     }
 }

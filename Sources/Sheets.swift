@@ -180,6 +180,7 @@ struct SongActionsSheet: View {
                         Button { showSave = true } label: { Label("ライブラリ・プレイリストに追加", systemImage: "plus.circle") }
                     }
                 }
+                if !song.isLive { // A broadcast has no end, so it cannot be saved.
                 Section {
                     if kind == .music, let saved, !library.isAvailable(saved), saved.hasYouTubeSource {
                         Button { music.save(saved, favorite: saved.favorite, playlistIDs: []); dismiss() } label: {
@@ -195,6 +196,7 @@ struct SongActionsSheet: View {
                             Label("ダウンロードだけ削除", systemImage: "arrow.down.circle")
                         }.accessibilityIdentifier("remove-download")
                     }
+                }
                 }
                 Section {
                     Button {

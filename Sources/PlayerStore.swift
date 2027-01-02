@@ -99,7 +99,7 @@ final class PlayerStore: ObservableObject {
     /// With the screen off nobody watches the position. While sound flows, wake the phone less often.
     private(set) var inBackground = false
     private var watchInterval: Double {
-        inBackground && player.timeControlStatus == .playing && duration - elapsed > 10 ? 2 : 0.5
+        inBackground && player.timeControlStatus == .playing && (isLive || duration - elapsed > 10) ? 2 : 0.5
     }
     private var lastStall: TimeInterval?
     private var sinceStall: Double? { lastStall.map { ProcessInfo.processInfo.systemUptime - $0 } }
@@ -119,6 +119,11 @@ final class PlayerStore: ObservableObject {
     private var reported: (id: String, duration: Double, moving: Bool, elapsed: Double, at: TimeInterval)?
     private var artworkTask: Task<Void, Never>?
     private var onlineItem: AVPlayerItem?
+    /// From here on a recording plays in short pieces. Opening it as one file takes longer the longer it is.
+    static let longRecording = 600.0
+    private var pieces: SoundPiecesList?
+    private var wholeFileOnly: String?
+    private var poorConnection: Bool { sinceStall.map { $0 < LoadAhead.recentStall } ?? false }
     private var sourceAudioDuration: Double?
     private var onlineDurationObservation: NSKeyValueObservation?
     private var finishedItem: AVPlayerItem?
@@ -230,6 +235,59 @@ final class PlayerStore: ObservableObject {
         if let pendingSeek, ProcessInfo.processInfo.systemUptime > pendingSeek.deadline { self.pendingSeek = nil }
         if seconds.isFinite, !needsStartPosition, !seekingStart, pendingSeek == nil { elapsed = max(0, seconds) }
     }
+
+    // MARK: Music that waits while a talk or a broadcast plays
+
+    struct ParkedMusic {
+        let queue: PlaybackQueue
+        let catalogSongs: [String: Song]
+        let queueSources: [String: PlaybackSource]
+        let source: PlaybackSource
+        let song: Song
+        let position: Double?
+    }
+    @Published private(set) var parkedMusic: ParkedMusic?
+
+    private func parkMusic() {
+        // From one talk to the next, the music that already waits keeps waiting.
+        guard let current, !playbackSource.isPodcast else { return }
+        syncPosition()
+        parkedMusic = ParkedMusic(queue: queue, catalogSongs: catalogSongs, queueSources: queueSources,
+                                  source: playbackSource, song: current, position: startPosition)
+        queue.repeatMode = .off // Repeating was chosen for the music.
+    }
+    func returnToMusic() {
+        guard let parked = parkedMusic else { return }
+        preview.stop(resume: false)
+        parkedMusic = nil; error = nil
+        queue = parked.queue; catalogSongs = parked.catalogSongs; queueSources = parked.queueSources
+        playbackSource = parked.source
+        load(parked.song, resumeAt: parked.position)
+    }
+
+    // MARK: Broadcasts
+
+    var isLive: Bool { current?.isLive == true }
+    /// The part of a broadcast that can be heard now. YouTube keeps about the last hour.
+    var liveWindow: ClosedRange<Double>? {
+        guard isLive, let range = player.currentItem?.seekableTimeRanges.last?.timeRangeValue else { return nil }
+        let start = range.start.seconds, end = range.end.seconds
+        guard start.isFinite, end.isFinite, end > start else { return nil }
+        return start...end
+    }
+    func goLive() {
+        guard let window = liveWindow else { return }
+        seek(window.upperBound); play()
+    }
+    /// A broadcast can end between the search and the tap. Then its recording plays.
+    private func setLive(_ value: Bool) {
+        guard let id = current?.id, isLive != value else { return }
+        current?.live = value ? true : nil
+        catalogSongs[id]?.live = current?.live
+        let position = value ? 0 : episodePosition(id)
+        if position > 0, needsStartPosition, resumePosition == nil { resumePosition = position; elapsed = position }
+    }
+
     func start(_ songs: [Song], at song: Song, shuffle: Bool = false, source: PlaybackSource = .library) {
         let available = songs.compactMap { candidate -> Song? in
             let saved = library.song(candidate.id)
@@ -245,6 +303,8 @@ final class PlayerStore: ObservableObject {
             error = "音声ファイルが見つかりません。検索からオンライン再生を試してください。"
             return
         }
+        if source.isPodcast { parkMusic() }
+        else if let parked = parkedMusic { queue.repeatMode = parked.queue.repeatMode; parkedMusic = nil }
         catalogSongs = source != .library ? Dictionary(available.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
         queueSources = Dictionary(uniqueKeysWithValues: Set(available.map(\.id)).map { ($0, source) })
         playbackSource = source
@@ -303,6 +363,8 @@ final class PlayerStore: ObservableObject {
             seek(currentStartOffset)
             if needsStartPosition { play(); return }
         }
+        // After a long pause the broadcast has moved on and the old position is gone.
+        if let window = liveWindow, player.currentTime().seconds < window.lowerBound { seek(window.upperBound) }
         do {
             try AVAudioSession.sharedInstance().setActive(true)
             wantsPlayback = true; playAfterStart = false; finishedItem = nil
@@ -361,16 +423,19 @@ final class PlayerStore: ObservableObject {
         if preview.song != nil { preview.stop(resume: false) }
         else { playing || intendsToPlay ? pause() : play() }
     }
+    func skip(_ seconds: Double) { syncPosition(); seek(elapsed + seconds) }
     func seek(_ seconds: Double) {
         preview.stop(resume: false)
-        guard seconds.isFinite else { return }
+        let window = liveWindow
+        guard seconds.isFinite, !isLive || window != nil else { return }
         let resume = playAfterStart
         resetStartPreparation(); progress.reset(); finishedItem = nil
-        elapsed = min(max(0, seconds), max(0, duration))
+        elapsed = min(max(window?.lowerBound ?? 0, seconds), window?.upperBound ?? max(0, duration))
         if let item = player.currentItem, item.status == .readyToPlay {
             let token = UUID()
             pendingSeek = (token, ProcessInfo.processInfo.systemUptime + 10)
-            player.seek(to: CMTime(seconds: elapsed, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            let tolerance = isLive ? CMTime(seconds: 2, preferredTimescale: 600) : .zero
+            player.seek(to: CMTime(seconds: elapsed, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
                 Task { @MainActor in if let self, self.pendingSeek?.token == token { self.pendingSeek = nil } }
             }
             if resume { play() }
@@ -413,7 +478,8 @@ final class PlayerStore: ObservableObject {
         preview.stop(resume: false)
         syncPosition()
         let offset = currentStartOffset
-        if elapsed > offset + 3 || queue.index == 0 { seek(offset); return }
+        if isLive { if queue.index == 0 { return } } // A broadcast has no beginning to go back to.
+        else if elapsed > offset + 3 || queue.index == 0 { seek(offset); return }
         if let id = queue.previous(), let song = queuedSong(id), library.isPlayable(song) { load(song) }
         else { seek(offset) }
     }
@@ -431,24 +497,44 @@ final class PlayerStore: ObservableObject {
         let song: Song
         let show: String
     }
-    @Published private(set) var continuedEpisode = UserDefaults.standard.data(forKey: "continuedEpisode")
-        .flatMap { try? JSONDecoder().decode(ContinueEpisode.self, from: $0) }
+    static let continuedLimit = 6
+    @Published private(set) var continuedEpisodes = PlayerStore.savedEpisodes()
 
+    nonisolated private static func savedEpisodes() -> [ContinueEpisode] {
+        let defaults = UserDefaults.standard, decoder = JSONDecoder()
+        if let data = defaults.data(forKey: "continuedEpisodes"), let saved = try? decoder.decode([ContinueEpisode].self, from: data) { return saved }
+        // Up to 0.5.2 only the last episode was remembered.
+        guard let data = defaults.data(forKey: "continuedEpisode"), let last = try? decoder.decode(ContinueEpisode.self, from: data) else { return [] }
+        return [last]
+    }
+    private func setContinued(_ episodes: [ContinueEpisode]) {
+        continuedEpisodes = Array(episodes.prefix(Self.continuedLimit))
+        UserDefaults.standard.set(try? JSONEncoder().encode(continuedEpisodes), forKey: "continuedEpisodes")
+        UserDefaults.standard.removeObject(forKey: "continuedEpisode")
+    }
+    private func remember(_ song: Song, show: String) {
+        guard continuedEpisodes.first?.song.id != song.id || continuedEpisodes.first?.song.live != song.live else { return }
+        setContinued([ContinueEpisode(song: song, show: show)] + continuedEpisodes.filter { $0.song.id != song.id })
+    }
+    /// Heard to the end, where to continue, or the length.
+    func episodeLabel(_ song: Song) -> String {
+        if UserDefaults.standard.bool(forKey: "episode.finished." + song.id) { return "再生済み" }
+        let position = episodePosition(song.id)
+        return position > 0 ? "続きから · " + Song.clock(position) : song.timeLabel
+    }
     func episodePosition(_ id: String) -> Double {
         UserDefaults.standard.double(forKey: "episode.position." + id)
     }
     private func checkpoint() {
         guard case let .podcast(show) = playbackSource, let current, playing,
-              !needsStartPosition, !seekingStart, elapsed.isFinite, elapsed >= 1,
-              abs(episodePosition(current.id) - elapsed) >= 3 else { return }
+              !needsStartPosition, !seekingStart else { return }
+        // A broadcast moves on by itself, so there is no position to keep.
+        if isLive { remember(current, show: show); return }
+        guard elapsed.isFinite, elapsed >= 1, abs(episodePosition(current.id) - elapsed) >= 3 else { return }
         objectWillChange.send() // Lists show this saved position.
         UserDefaults.standard.removeObject(forKey: "episode.finished." + current.id)
         UserDefaults.standard.set(elapsed, forKey: "episode.position." + current.id)
-        if continuedEpisode?.song.id != current.id {
-            let entry = ContinueEpisode(song: current, show: show)
-            continuedEpisode = entry
-            UserDefaults.standard.set(try? JSONEncoder().encode(entry), forKey: "continuedEpisode")
-        }
+        remember(current, show: show)
     }
     func enqueue(_ song: Song, next: Bool = false) {
         var playable = library.song(song.id) ?? song
@@ -461,6 +547,7 @@ final class PlayerStore: ObservableObject {
         queue.schedule(song.id, next: next)
     }
     func remove(_ id: String) {
+        if parkedMusic?.song.id == id { parkedMusic = nil }
         let wasCurrent = current?.id == id, resume = intendsToPlay
         catalogSongs.removeValue(forKey: id)
         queue.remove(id)
@@ -500,7 +587,7 @@ final class PlayerStore: ObservableObject {
     private func load(_ song: Song, autoplay: Bool = true, resumeAt: Double? = nil, recovering: Bool = false, automatic: Bool = false) {
         if autoplay { beginTransition() }
         playbackWatch?.cancel(); playbackWatch = nil; wantsPlayback = false; setBuffering(false); progress.reset()
-        onlineItem = nil; onlineDurationObservation = nil; sourceAudioDuration = nil; finishedItem = nil; stable = 0; lastTick = nil
+        onlineItem = nil; pieces = nil; onlineDurationObservation = nil; sourceAudioDuration = nil; finishedItem = nil; stable = 0; lastTick = nil
         if !recovering {
             heard = 0; recoveryAttempts = 0; startedAutomatically = automatic
             if !automatic { skippedFailures = 0 }
@@ -511,7 +598,7 @@ final class PlayerStore: ObservableObject {
         resolvingOnline = false
         introTask?.cancel(); preparingIntro = false; playAfterIntro = false
         playbackSource = queueSources[song.id] ?? playbackSource
-        resetStartPreparation(); resumePosition = resumeAt ?? (playbackSource.isPodcast ? episodePosition(song.id) : nil); needsStartPosition = true
+        resetStartPreparation(); resumePosition = song.isLive ? nil : resumeAt ?? (playbackSource.isPodcast ? episodePosition(song.id) : nil); needsStartPosition = true
         streamGeneration = UUID(); streamTask?.cancel()
         volumeTask?.cancel(); preparingVolume = false; playAfterVolume = false
         normalizedVolume = 1; player.volume = 1
@@ -624,8 +711,11 @@ final class PlayerStore: ObservableObject {
               url.host?.hasSuffix(".googlevideo.com") == true else { return nil }
         return url
     }
-    private static func streamRequest(_ id: String, podcast: Bool) -> [String: String] {
-        ["op": "resolve", "id": id, "allow_official_audio": podcast ? "0" : "1", "links_only": "1"]
+    private static func streamRequest(_ song: Song, podcast: Bool) -> [String: String] {
+        var values = ["op": "resolve", "id": song.id, "allow_official_audio": podcast ? "0" : "1", "links_only": "1"]
+        if song.isLive { values["live"] = "1" }
+        else if song.duration >= longRecording { values["pieces"] = "1" }
+        return values
     }
     private func streamKey(_ id: String, podcast: Bool) -> String { (podcast ? "podcast " : "music ") + id }
     private func readyStream(_ key: String) -> ReadyStream? {
@@ -634,13 +724,15 @@ final class PlayerStore: ObservableObject {
         return ready
     }
     private func keep(_ ready: ReadyStream, for key: String) {
+        guard ready.response.live != true else { return } // By the next time the broadcast may have ended.
         readyStreams[key] = ready
         if readyStreams.count > 4, let oldest = readyStreams.min(by: { $0.value.resolvedAt < $1.value.resolvedAt }) {
             readyStreams[oldest.key] = nil
         }
     }
     private func needsIntro(_ song: Song, podcast: Bool, response: EngineResponse) -> Bool {
-        !podcast && autoSkipIntro &&
+        // Reading ahead for silence would only delay a long recording.
+        !podcast && autoSkipIntro && song.duration < Self.longRecording &&
             (response.audio_source_id != nil || (song.introSkipSeconds == nil && song.detectedIntroSeconds == nil))
     }
     private func findIntro(_ ready: ReadyStream, song: Song, url: URL) async -> ReadyStream {
@@ -661,14 +753,13 @@ final class PlayerStore: ObservableObject {
     /// Look up the next song during the last minute of this one, so it can start without a gap.
     /// A poor connection needs more time.
     private func prepareNext() {
-        let poor = sinceStall.map { $0 < LoadAhead.recentStall } ?? false
-        guard wantsPlayback, !resolvingOnline, duration > 0, duration - elapsed <= (poor ? 180 : 60),
+        guard wantsPlayback, !resolvingOnline, duration > 0, duration - elapsed <= (poorConnection ? 180 : 60),
               let id = queue.upNext, let song = queuedSong(id), !library.isAvailable(song), song.onlineOnly == true else { return }
         let podcast = (queueSources[id] ?? playbackSource).isPodcast, key = streamKey(id, podcast: podcast)
         guard preparing?.key != key, readyStream(key) == nil else { return }
         preparing?.task.cancel()
         let task = Task<ReadyStream?, Never> { [weak self, request] in
-            guard let response = try? await request(Self.streamRequest(id, podcast: podcast)), !Task.isCancelled,
+            guard let response = try? await request(Self.streamRequest(song, podcast: podcast)), !Task.isCancelled,
                   let self, let url = Self.streamURL(response) else { return nil }
             var ready = ReadyStream(response: response)
             if self.needsIntro(song, podcast: podcast, response: response) {
@@ -685,6 +776,8 @@ final class PlayerStore: ObservableObject {
         failedItem = player.currentItem
         guard let current, intendsToPlay else { return }
         let online = onlineItem != nil && player.currentItem === onlineItem
+        // If the pieces cannot be opened, the second attempt uses the whole file.
+        if online, pieces != nil, connection.online, player.currentItem?.status == .failed { wholeFileOnly = current.id }
         if online, recoveryAttempts == 0 {
             recoveryAttempts += 1
             load(current, resumeAt: startPosition, recovering: true)
@@ -723,7 +816,7 @@ final class PlayerStore: ObservableObject {
                 guard let self else { return }
                 var found = self.readyStream(key)
                 if found == nil, let prepared { found = await prepared.value; try Task.checkCancellation() }
-                if found == nil { found = ReadyStream(response: try await self.request(Self.streamRequest(song.id, podcast: podcast))) }
+                if found == nil { found = ReadyStream(response: try await self.request(Self.streamRequest(song, podcast: podcast))) }
                 guard var ready = found, let url = Self.streamURL(ready.response) else { throw AppFailure("音声の取得先を確認できません。") }
                 self.keep(ready, for: key)
                 try Task.checkCancellation()
@@ -757,10 +850,14 @@ final class PlayerStore: ObservableObject {
                 if !usesAlternate, self.library.song(song.id) != nil {
                     try? self.library.cacheSourceLoudness(song.id, db: response.loudness_db)
                 }
-                let item = self.streamItem(url, options)
+                let pieces = self.wholeFileOnly == song.id ? nil
+                    : SoundPiecesList(response.pieces ?? [], lightFirst: recovering || self.poorConnection)
+                let item = self.streamItem(pieces?.address ?? url, options)
+                pieces?.attach(to: item); self.pieces = pieces
                 self.alternateAudioID = alternate
+                self.setLive(response.live == true)
                 self.onlineItem = item; self.sourceAudioDuration = OnlineTiming.valid(response.audio_duration)
-                self.duration = response.song?.duration ?? song.duration
+                self.duration = self.isLive ? 0 : response.song?.duration ?? song.duration
                 // Rounded video/catalog metadata must not force an audio end time.
                 self.onlineDurationObservation = item.observe(\.duration, options: [.initial, .new]) { [weak self, weak item] _, _ in
                     Task { @MainActor in
@@ -791,11 +888,13 @@ final class PlayerStore: ObservableObject {
         }
     }
     private func loadAhead(_ item: AVPlayerItem) {
+        guard !isLive else { return } // There is nothing ahead of a broadcast. iOS keeps the right distance itself.
         let seconds = LoadAhead.seconds(heard: heard, waiting: item !== player.currentItem || player.timeControlStatus != .playing, sinceStall: sinceStall)
         if item.preferredForwardBufferDuration != seconds { item.preferredForwardBufferDuration = seconds }
     }
     private func refreshOnlineTiming(_ item: AVPlayerItem) {
         guard item === player.currentItem, item === onlineItem else { return }
+        guard !isLive else { refreshNowPlaying(); return }
         let media = OnlineTiming.valid(item.duration.seconds)
         if let end = OnlineTiming.endpoint(stream: sourceAudioDuration, media: media) {
             setDuration(end)
@@ -812,13 +911,16 @@ final class PlayerStore: ObservableObject {
     }
     private func finishPlayback(_ item: AVPlayerItem) {
         guard item === player.currentItem, finishedItem !== item, wantsPlayback, preview.song == nil else { return }
+        if isLive {
+            // The broadcast is over. Playing it again asks for it anew and finds the recording.
+            finishedItem = item; failedItem = item
+            if queue.upNext == nil { pauseMain() } else { next(automatically: true) }
+            return
+        }
         if playbackSource.isPodcast, let current {
             UserDefaults.standard.set(true, forKey: "episode.finished." + current.id)
             UserDefaults.standard.removeObject(forKey: "episode.position." + current.id)
-            if continuedEpisode?.song.id == current.id {
-                continuedEpisode = nil
-                UserDefaults.standard.removeObject(forKey: "continuedEpisode")
-            }
+            setContinued(continuedEpisodes.filter { $0.song.id != current.id })
         }
         finishedItem = item; next(automatically: true)
     }
@@ -838,7 +940,8 @@ final class PlayerStore: ObservableObject {
                 let action = self.progress.observe(position: item.currentTime().seconds, endpoint: endpoint, loaded: loaded,
                     now: ProcessInfo.processInfo.systemUptime,
                     wantsPlayback: self.wantsPlayback && !self.preparingVolume && !self.preparingIntro && !self.preparingStartPosition,
-                    recoveries: self.recoveryAttempts)
+                    recoveries: self.recoveryAttempts,
+                    patience: self.pieces != nil && item.status != .readyToPlay ? 30 : 12) // The list of a very long recording is large.
                 switch action {
                 case .finish: self.finishPlayback(item); return
                 case .recover, .failed:
@@ -871,10 +974,13 @@ final class PlayerStore: ObservableObject {
         reported = (current.id, duration, moving, elapsed, ProcessInfo.processInfo.systemUptime)
         var info: [String: Any] = [MPMediaItemPropertyTitle: current.title,
                                   MPMediaItemPropertyArtist: current.artist,
-                                  MPMediaItemPropertyPlaybackDuration: duration,
-                                  MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+                                  MPNowPlayingInfoPropertyIsLiveStream: isLive,
                                   MPNowPlayingInfoPropertyPlaybackRate: moving ? 1.0 : 0.0,
                                   MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue]
+        if !isLive {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+        }
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }

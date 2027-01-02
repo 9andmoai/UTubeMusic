@@ -19,6 +19,11 @@ _swap = threading.Lock()
 _session = None  # An idle visitor that receives whole songs. A call takes it out while using it.
 # The only client that currently serves whole songs without a login or a JavaScript challenge.
 STREAM = {"player_client": ["visionos"], "skip": ["hls", "dash"]}
+# A broadcast has no file yet. Its sound comes in short pieces from an HLS list.
+LIVE_STREAM = {**STREAM, "skip": ["dash"]}
+# A long recording also comes in such pieces, in usual and in low quality: bits per second with room to spare, and the codec.
+PIECES = {"234": (160000, "mp4a.40.2"), "233": (64000, "mp4a.40.5")}
+LIVE_ONLY = "EgJAAQ=="  # YouTube's own "Live" search filter.
 # With a known visitor the links alone are enough: 17 KB instead of 350.
 LINKS_ONLY = {"player_skip": ["webpage", "configs", "initial_data"]}
 # The parts of a search result that song() reads, or that tell live videos apart.
@@ -57,11 +62,11 @@ class Visitor:
             return answer
         extractor._extract_player_response = remember
 
-    def prepare(self, links_only):
+    def prepare(self, links_only, lists=False):
         self.links_only = bool(links_only and self.ident)
         self.answers = {}
         extra = {**LINKS_ONLY, "visitor_data": [self.ident]} if self.links_only else {}
-        self.ydl.params["extractor_args"] = {"youtube": {**STREAM, **extra}}
+        self.ydl.params["extractor_args"] = {"youtube": {**(LIVE_STREAM if lists else STREAM), **extra}}
 
     def close(self):
         self.ydl.close()
@@ -124,9 +129,19 @@ def song(info):
             "duration": info.get("duration") or 0, "thumbnail": thumbnail}
 
 
+def on_air(info):
+    """Search results only carry live_status; a looked-up video also has is_live."""
+    return bool(info.get("is_live")) or info.get("live_status") == "is_live"
+
+
+def original(fmt):
+    """Dubbed tracks have a lower preference than the original language."""
+    return -1 if fmt.get("language_preference") is None else fmt["language_preference"]
+
+
 def select_audio(info):
     """Only directly playable AAC in MP4; don't download video or an Opus file as M4A."""
-    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
+    if on_air(info) or info.get("live_status") == "is_upcoming":
         raise ValueError("配信中・公開前の曲は保存できません。")
     formats = [f for f in info.get("formats", [])
                if f.get("vcodec") == "none" and f.get("ext") == "m4a"
@@ -135,11 +150,53 @@ def select_audio(info):
     if not formats:
         raise ValueError("iPhoneで保存できるAAC音声が見つかりません。取得元の制限や仕様変更の可能性があります。")
     # Dubbed tracks and DRC versions share the original's bitrate. Keep the original language and dynamics.
-    selected = max(formats, key=lambda f: (-1 if f.get("language_preference") is None else f["language_preference"],
-                                           "drc" not in str(f.get("format_id")).lower(), f.get("abr") or f.get("tbr") or 0))
-    url = selected["url"]
+    selected = max(formats, key=lambda f: (original(f), "drc" not in str(f.get("format_id")).lower(), f.get("abr") or f.get("tbr") or 0))
+    return playable(info, selected)
+
+
+def listed_sound(info):
+    """Sound without pictures that comes as a list of short pieces."""
+    return [f for f in info.get("formats", []) if str(f.get("protocol")).startswith("m3u8")
+            and f.get("vcodec") == "none" and f.get("acodec") != "none" and f.get("url") and not f.get("has_drm")]
+
+
+def sound_pieces(info):
+    """Both qualities of a long recording. One large file takes too long to open over a weak connection."""
+    listed = [f for f in listed_sound(info) if trusted(f["url"])]
+    best = max(map(original, listed), default=-1)
+    found = {}
+    for fmt in listed:
+        if original(fmt) == best:
+            found.setdefault(str(fmt.get("format_id")).split("-")[0], fmt["url"])
+    return [{"url": found[kind], "bitrate": bitrate, "codecs": codecs}
+            for kind, (bitrate, codecs) in PIECES.items() if kind in found]
+
+
+def select_live(info):
+    """The sound of a broadcast without its pictures: about 60 MB an hour."""
+    formats = listed_sound(info)
+    if not formats:
+        raise ValueError("このライブ配信は、音声だけを取り出せませんでした。")
+    # 234 is the usual sound quality and 233 the low one. The list itself does not name their bitrates.
+    selected = max(formats, key=lambda f: (original(f), str(f.get("format_id")).split("-")[0] == "234"))
+    return {**playable(info, selected), "live": on_air(info)}
+
+
+def select_sound(info, live):
+    """A broadcast that was live when it was found may have ended. Then its recording plays like any other video."""
+    if live and (on_air(info) or info.get("live_status") == "post_live"):
+        return select_live(info)
+    return select_audio(info)
+
+
+def trusted(url):
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or not (parsed.hostname or "").endswith(".googlevideo.com"):
+    return parsed.scheme == "https" and (parsed.hostname or "").endswith(".googlevideo.com")
+
+
+def playable(info, selected):
+    url = selected["url"]
+    if not trusted(url):
         raise ValueError("安全な音声の保存先を確認できませんでした。")
     headers = dict(info.get("http_headers") or {})
     headers.update(selected.get("http_headers") or {})
@@ -181,10 +238,11 @@ def preview_window(info):
     return {"preview_start": start, "preview_end": end, "preview_kind": kind}
 
 
-def resolve_playback(ydl, ident, allow_official_audio, describe=lambda info: {}):
+def resolve_playback(ydl, ident, allow_official_audio, describe=lambda info: {}, live=False, pieces=False):
     url = "https://www.youtube.com/watch?v="
     def audio(info):
-        return {**select_audio(info), **describe(info)}
+        found = {**select_sound(info, live), **describe(info)}
+        return {**found, "pieces": sound_pieces(info)} if pieces else found
     if not allow_official_audio:
         return audio(ydl.extract_info(url + ident, download=False))
     from yt_dlp.utils import DownloadError
@@ -242,7 +300,7 @@ def close(visitor):
             pass
 
 
-def resolve(options, ident, links_only, allow_official_audio, describe):
+def resolve(options, ident, links_only, allow_official_audio, describe, live=False, pieces=False):
     """Return the audio and what the player said about it.
 
     Measured in December 2026: about 27% of visitors were refused after the first megabyte.
@@ -255,10 +313,10 @@ def resolve(options, ident, links_only, allow_official_audio, describe):
     started = time.monotonic()
     for attempt in range(5):
         visitor = swap_session() or Visitor(options, None if attempt else visitors.get("stream"))
-        visitor.prepare(links_only)
+        visitor.prepare(links_only, live or pieces)
         good = False
         try:
-            audio = resolve_playback(visitor.ydl, ident, allow_official_audio, describe)
+            audio = resolve_playback(visitor.ydl, ident, allow_official_audio, describe, live, pieces)
             good = reaches_the_end(visitor.ydl, audio)
             if good:
                 return audio, visitor.answers.get(audio.get("audio_source_id", ident))
@@ -288,7 +346,7 @@ def find_songs(options, query, watch=None):
         return list(data.get("entries", [])) if data.get("_type") in ("playlist", "multi_video") else [data]
 
     def trim(ydl):
-        extractor = ydl.get_info_extractor("YoutubeSearch")
+        extractor = ydl.get_info_extractor("YoutubeSearchURL" if "://" in query else "YoutubeSearch")
         download = extractor._download_json
 
         def only_fields(url, *args, **values):
@@ -357,16 +415,30 @@ def dispatch(request_json):
                 # consumes YouTube continuations, not an artificial first-20 limit.
                 options["playliststart"] = offset + 1
                 options["playlistend"] = offset + page_size + 1
-            entries = find_songs(options, f"ytsearch{offset + page_size + 1}:" + query + " 音楽", ident)
+            scope = request.get("scope")  # Nothing for music, "talk" for any video, "live" for broadcasts on air.
+            if scope == "live":
+                asked = "https://www.youtube.com/results?" + urllib.parse.urlencode({"search_query": query, "sp": LIVE_ONLY})
+            else:
+                asked = f"ytsearch{offset + page_size + 1}:" + query + ("" if scope == "talk" else " 音楽")
+            entries = find_songs(options, asked, ident)
             has_more = not ident and len(entries) > page_size and offset + page_size < 1000
             consumed = min(len(entries), page_size)
             songs = []
             seen = set()
             for entry in entries[:page_size]:
-                if not entry or entry.get("is_live"):
+                if not entry or entry.get("live_status") == "is_upcoming":
+                    continue
+                live = on_air(entry)
+                if live and not scope:
+                    if ident:
+                        raise ValueError("これはライブ配信です。「トーク」タブの検索欄に貼り付けると聴けます。")
+                    continue
+                if scope == "live" and not live and not ident:
                     continue
                 try:
                     value = song(entry)
+                    if live:
+                        value.update(live=True, duration=0)
                     if value["id"] not in seen:
                         songs.append(value)
                         seen.add(value["id"])
@@ -378,8 +450,12 @@ def dispatch(request_json):
             ident = video_id(str(request.get("id", "")))
             audio, answer = resolve(options, ident, op == "resolve" and request.get("links_only") == "1",
                                     request.get("allow_official_audio") == "1",
-                                    preview_window if op == "preview" else lambda info: {})
+                                    preview_window if op == "preview" else lambda info: {},
+                                    op == "resolve" and request.get("live") == "1",
+                                    op == "resolve" and request.get("pieces") == "1")
             result = {"ok": True, **audio}
+            if result.get("live"):
+                return json.dumps(result, ensure_ascii=False)  # Length and loudness are not known before the end.
             import music_catalog
             source = result.get("audio_source_id", ident)
             result.update(music_catalog.playback_metadata(source, result.get("audio_format_id"), answer))

@@ -9,7 +9,12 @@ struct EngineSong: Decodable {
     let artist: String
     let duration: Double
     let thumbnail: String?
-    var song: Song { Song(id: id, title: title, artist: artist, duration: duration, thumbnail: thumbnail) }
+    let live: Bool?
+    var song: Song {
+        var song = Song(id: id, title: title, artist: artist, duration: duration, thumbnail: thumbnail)
+        song.live = live
+        return song
+    }
 }
 struct EngineResponse: Decodable {
     let ok: Bool
@@ -37,6 +42,8 @@ struct EngineResponse: Decodable {
     let follow: FollowSource?
     let publisher: FollowSource?
     let cover: String?
+    let live: Bool?
+    let pieces: [SoundPieces]?
 }
 
 final class PythonService {
@@ -96,6 +103,7 @@ final class PythonService {
         let key = data as NSData
         let lifetime: TimeInterval
         switch op {
+        case "search" where values["scope"] == "live": lifetime = 120 // Broadcasts begin and end all the time.
         case "suggestions", "search", "catalog_search", "follow_search", "follow_feed", "home", "collection", "cover", "podcast_cover": lifetime = 900
         case "lyrics": lifetime = 86400
         default: lifetime = 0

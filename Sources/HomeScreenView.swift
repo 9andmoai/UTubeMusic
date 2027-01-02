@@ -8,7 +8,6 @@ struct HomeScreenView: View {
     @EnvironmentObject private var player: PlayerStore
     @EnvironmentObject private var music: MusicService
     @ObservedObject var catalog: CatalogStore
-    @State private var episodeMenu: PlayerStore.ContinueEpisode?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
@@ -40,12 +39,6 @@ struct HomeScreenView: View {
                             shortcut(playlist.name, symbol: "music.note.list", count: playlist.songIDs.count)
                         }.buttonStyle(.plain)
                     }
-                }
-                if let episode = player.continuedEpisode {
-                    SectionTitle(title: "続きから", caption: episode.show)
-                    SongRow(song: episode.song, subtitle: Song.clock(player.episodePosition(episode.song.id)) + " まで再生") {
-                        player.start([episode.song], at: episode.song, source: .podcast(episode.show))
-                    } more: { episodeMenu = episode }
                 }
                 if library.songs.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
@@ -108,11 +101,6 @@ struct HomeScreenView: View {
                 }.buttonStyle(.plain)
             }.padding(.horizontal, 20).padding(.bottom, 32)
         }.scrollIndicators(.hidden).foregroundStyle(Palette.text).accessibilityIdentifier("home-scroll")
-            .sheet(item: $episodeMenu) { episode in
-                SongActionsSheet(song: episode.song, playFromContext: {
-                    player.start([episode.song], at: episode.song, source: .podcast(episode.show))
-                }, kind: .podcast)
-            }
             .task { if !catalog.loaded { await catalog.home() } }
             .refreshable { await catalog.home(refresh: true) }
     }

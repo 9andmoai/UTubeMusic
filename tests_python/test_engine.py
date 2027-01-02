@@ -222,6 +222,115 @@ class EngineTests(unittest.TestCase):
         for flag in [{"is_live": True}, {"live_status": "is_upcoming"}]:
             with self.subTest(flag=flag), self.assertRaises(ValueError): engine.select_audio({**self.info([self.format()]), **flag})
 
+    def broadcast(self, status="is_live"):
+        """What YouTube really answers for a broadcast: sound and pictures in separate lists."""
+        pieces = {"protocol": "m3u8_native", "ext": "mp4", "acodec": None, "url": "https://manifest.googlevideo.com/api/manifest/hls_playlist/index.m3u8"}
+        return {**self.info([self.format(**{**pieces, "format_id": "233", "abr": None}), self.format(**{**pieces, "format_id": "234", "abr": None}),
+                             self.format(**{**pieces, "format_id": "232", "vcodec": "avc1", "acodec": "none"})]),
+                "duration": None, "live_status": status}
+
+    def test_only_the_sound_of_a_broadcast_is_used(self):
+        output = engine.select_sound(self.broadcast(), live=True)
+        self.assertEqual((output["audio_format_id"], output["live"], output["bytes"]), ("234", True, 0))
+        self.assertFalse(engine.select_sound(self.broadcast("post_live"), live=True)["live"])
+        for status, live in [("is_live", False), ("is_upcoming", True)]:
+            with self.subTest(status=status), self.assertRaises(ValueError): engine.select_sound(self.broadcast(status), live)
+        pictures = self.broadcast()
+        pictures["formats"] = pictures["formats"][2:]
+        with self.assertRaises(ValueError): engine.select_sound(pictures, live=True)
+        elsewhere = self.broadcast()
+        for fmt in elsewhere["formats"]: fmt["url"] = "https://evil.example/index.m3u8"
+        with self.assertRaises(ValueError): engine.select_sound(elsewhere, live=True)
+
+    def test_a_broadcast_that_ended_plays_its_recording(self):
+        recording = {**self.info([self.format(format_id="140")]), "live_status": "was_live", "was_live": True}
+        output = engine.select_sound(recording, live=True)
+        self.assertEqual(output["audio_format_id"], "140"); self.assertNotIn("live", output)
+
+    def test_lists_of_pieces_are_read_only_for_broadcasts(self):
+        asked, info = [], self.broadcast()
+        class FakeYDL:
+            def __init__(self, options): self.params = dict(options)
+            def close(self): pass
+            def extract_info(self, query, download):
+                asked.append(self.params["extractor_args"]["youtube"]["skip"])
+                return info
+        engine.swap_session()
+        self.addCleanup(engine.swap_session)
+        metadata = Mock(return_value={})
+        modules = {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem"),
+                   "music_catalog": types.SimpleNamespace(playback_metadata=metadata)}
+        with patch.dict(sys.modules, modules):
+            result = json.loads(engine.dispatch(json.dumps({"op": "resolve", "id": ID, "live": "1"})))
+            self.assertTrue(result["ok"]); self.assertTrue(result["live"]); self.assertEqual(result["song"]["duration"], 0)
+            metadata.assert_not_called()
+            info = {**self.info([self.format()])}
+            self.assertTrue(json.loads(engine.dispatch(json.dumps({"op": "resolve", "id": ID})))["ok"])
+        self.assertEqual(asked, [["dash"], ["hls", "dash"]], "The same visitor must go back to whole files for music")
+
+    def recording(self, **more):
+        """A long recording has one large file and, for both qualities, a list of short pieces."""
+        pieces = {"protocol": "m3u8_native", "ext": "mp4", "acodec": None, "abr": None}
+        host = "https://manifest.googlevideo.com/"
+        return {**self.info([self.format(format_id="140"), self.format(**{**pieces, "format_id": "233", "url": host + "low"}),
+                             self.format(**{**pieces, "format_id": "234", "url": host + "usual"}),
+                             self.format(**{**pieces, "format_id": "232", "vcodec": "avc1", "acodec": "none", "url": host + "video"})]), "duration": 9726, **more}
+
+    def test_long_recordings_offer_short_pieces_in_both_qualities(self):
+        self.assertEqual([(p["url"][-5:], p["codecs"]) for p in engine.sound_pieces(self.recording())], [("usual", "mp4a.40.2"), ("m/low", "mp4a.40.5")])
+        self.assertEqual(engine.sound_pieces(self.info([self.format()])), [])
+        dubbed = self.recording()
+        original = dubbed["formats"][2]
+        original["language_preference"] = 10
+        dubbed["formats"].insert(0, {**original, "format_id": "234-1", "url": "https://manifest.googlevideo.com/dubbed", "language_preference": -1})
+        self.assertEqual([p["url"][-5:] for p in engine.sound_pieces(dubbed)], ["usual"], "Another language must not be mixed in")
+        elsewhere = self.recording()
+        for fmt in elsewhere["formats"]: fmt["url"] = "https://evil.example/list"
+        self.assertEqual(engine.sound_pieces(elsewhere), [])
+
+    def test_pieces_come_only_when_asked_for_and_the_whole_file_stays(self):
+        asked, info = [], self.recording()
+        class FakeYDL:
+            def __init__(self, options): self.params = dict(options)
+            def close(self): pass
+            def extract_info(self, query, download):
+                asked.append(self.params["extractor_args"]["youtube"]["skip"])
+                return info
+        engine.swap_session()
+        self.addCleanup(engine.swap_session)
+        modules = {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem"),
+                   "music_catalog": types.SimpleNamespace(playback_metadata=lambda *args: {"loudness_db": 2})}
+        with patch.dict(sys.modules, modules):
+            long = json.loads(engine.dispatch(json.dumps({"op": "resolve", "id": ID, "pieces": "1"})))
+            short = json.loads(engine.dispatch(json.dumps({"op": "resolve", "id": ID})))
+        self.assertEqual(asked, [["dash"], ["hls", "dash"]])
+        self.assertEqual((long["audio_format_id"], len(long["pieces"]), long["loudness_db"]), ("140", 2, 2))
+        self.assertEqual(long["url"], short["url"]); self.assertNotIn("pieces", short)
+
+    def test_each_search_scope_asks_youtube_differently(self):
+        queries = []
+        # Search results name only live_status. A looked-up link also has is_live.
+        rows = [{"id": "aaaaaaaaaaa", "title": "On air", "live_status": "is_live", "duration": None}, {"id": "bbbbbbbbbbb", "title": "Talk", "duration": 60},
+                {"id": "ccccccccccc", "title": "Later", "live_status": "is_upcoming"}]
+        class FakeYDL:
+            def __init__(self, options): pass
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def extract_info(self, query, download=False):
+                queries.append(query)
+                return {**rows[0], "is_live": True} if "watch?v=" in query else {"_type": "playlist", "entries": rows}
+        def ask(query="News", **values):
+            return json.loads(engine.dispatch(json.dumps({"op": "search", "query": query, **values})))
+        with patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem")}):
+            found = {scope: [(s["title"], s.get("live")) for s in ask(**({"scope": scope} if scope else {}))["songs"]] for scope in (None, "talk", "live")}
+            link = ask("https://www.youtube.com/live/" + ID, scope="talk")
+            refused = ask("https://www.youtube.com/live/" + ID)
+        self.assertEqual(found, {None: [("Talk", None)], "talk": [("On air", True), ("Talk", None)], "live": [("On air", True)]})
+        self.assertEqual(queries[0], "ytsearch21:News 音楽"); self.assertEqual(queries[1], "ytsearch21:News")
+        self.assertEqual(queries[2], "https://www.youtube.com/results?search_query=News&sp=EgJAAQ%3D%3D")
+        self.assertEqual(link["songs"][0]["live"], True)
+        self.assertFalse(refused["ok"]); self.assertIn("トーク", refused["error"])
+
     def test_prefers_music_metadata(self):
         song = engine.song({"id": ID, "title": "Uploaded title", "track": "Song title", "artist": "Artist", "uploader": "Channel", "duration": None})
         self.assertEqual(song["title"], "Song title"); self.assertEqual(song["artist"], "Artist"); self.assertEqual(song["duration"], 0)

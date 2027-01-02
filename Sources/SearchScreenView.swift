@@ -22,14 +22,8 @@ struct SearchScreenView: View {
     let openDownloads: () -> Void
     @ObservedObject var state: SearchScreenState
     @FocusState private var searchFocused: Bool
-    private var searchesFollows: Bool { state.kind == "podcast" || state.kind == "artist" }
-    private var queryHint: String {
-        switch state.kind {
-        case "podcast": return "番組名・配信元名"
-        case "artist": return "アーティスト名"
-        default: return "曲名、アーティスト、YouTubeリンク"
-        }
-    }
+    private var searchesFollows: Bool { state.kind == "artist" }
+    private var queryHint: String { searchesFollows ? "アーティスト名" : "曲名、アーティスト、YouTubeリンク" }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !searchFocused {
@@ -66,8 +60,7 @@ struct SearchScreenView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         chip("曲", value: "songs"); chip("プレイリスト", value: "playlists")
-                        chip("アルバム", value: "albums"); chip("ポッドキャスト", value: "podcast")
-                        chip("アーティスト", value: "artist")
+                        chip("アルバム", value: "albums"); chip("アーティスト", value: "artist")
                     }.padding(.horizontal, 20)
                 }.onChange(of: state.kind, initial: true) { _, kind in proxy.scrollTo(kind, anchor: .center) }
             }.padding(.bottom, 12)
@@ -85,8 +78,7 @@ struct SearchScreenView: View {
                                 SearchSuggestions(query: state.query, request: state.suggestionRequest) { state.query = $0; submit() }
                             }
                         } else if state.submitted.isEmpty && searchesFollows {
-                            EmptyPanel(symbol: state.kind == "artist" ? "music.mic" : "dot.radiowaves.left.and.right",
-                                       title: queryHint + "で探す", detail: "フォローした項目はライブラリから開けます。")
+                            EmptyPanel(symbol: "music.mic", title: queryHint + "で探す", detail: "フォローした項目はライブラリから開けます。")
                         } else if state.submitted.isEmpty {
                             SectionTitle(title: "今の気分から探す", caption: "ジャンルを選んで、好きな音楽へ")
                             BrowseGenres { state.query = $0; state.kind = "songs"; submit() }

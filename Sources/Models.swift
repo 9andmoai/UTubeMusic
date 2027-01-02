@@ -18,7 +18,10 @@ struct Song: Identifiable, Codable, Equatable {
     var sourceLoudnessDB: Double? = nil
     var introSkipSeconds: Double? = nil
     var detectedIntroSeconds: Double? = nil
+    /// On air when it was found. Its sound has no end and cannot be saved.
+    var live: Bool? = nil
 
+    var isLive: Bool { live == true }
     var hasYouTubeSource: Bool { id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil }
 
     func startOffset(duration actual: Double? = nil, automatic: Bool = true) -> Double {

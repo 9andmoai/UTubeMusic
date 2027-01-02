@@ -18,22 +18,21 @@ struct LibraryView: View {
     @State private var showResult = false
     @State private var resultText = ""
     @State private var removalTask: Task<Void, Never>?
-    private let openFollowSearch: ((String) -> Void)?
+    private let openArtistSearch: (() -> Void)?
 
     init(initialFilter: Int = 0, initialSelection: Bool = false, initialSelectedIDs: Set<String> = [],
-         openFollowSearch: ((String) -> Void)? = nil) {
-        self.openFollowSearch = openFollowSearch
+         openArtistSearch: (() -> Void)? = nil) {
+        self.openArtistSearch = openArtistSearch
         _filter = State(initialValue: initialFilter)
         _selecting = State(initialValue: initialSelection)
         _chosen = State(initialValue: initialSelectedIDs)
     }
-    private var showsFollowsOnly: Bool { filter == 4 || filter == 5 }
+    private var showsFollowsOnly: Bool { filter == 5 }
+    /// Followed podcasts are in the talk tab.
     private var visibleFollows: [FollowSource] {
         library.follows.filter { source in
-            let matchesKind = !showsFollowsOnly || (source.kind == "artist") == (filter == 5)
-            let matchesText = text.isEmpty || source.title.localizedCaseInsensitiveContains(text) ||
-                source.subtitle.localizedCaseInsensitiveContains(text)
-            return matchesKind && matchesText
+            source.kind == "artist" && (text.isEmpty || source.title.localizedCaseInsensitiveContains(text) ||
+                source.subtitle.localizedCaseInsensitiveContains(text))
         }
     }
     private var eligibleIDs: Set<String> { Set(visibleSongs.filter(library.canRemoveDownload).map(\.id)) }
@@ -59,7 +58,7 @@ struct LibraryView: View {
                         HStack(spacing: 8) {
                             chip("すべて", value: 0)
                             chip("プレイリスト", value: 2)
-                            chip("ポッドキャスト", value: 4); chip("アーティスト", value: 5)
+                            chip("アーティスト", value: 5)
                             chip("ダウンロード済み", value: 3)
                         }
                     }.onChange(of: filter, initial: true) { _, value in proxy.scrollTo(value, anchor: .center) }
@@ -67,7 +66,7 @@ struct LibraryView: View {
                 if filter != 2 {
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundStyle(Palette.secondary)
-                        TextField(filter == 4 ? "番組・配信元を検索" : filter == 5 ? "アーティストを検索" : filter == 0 ? "ライブラリを検索" : "保存した曲を検索", text: $text).font(.subheadline).autocorrectionDisabled()
+                        TextField(filter == 5 ? "アーティストを検索" : filter == 0 ? "ライブラリを検索" : "保存した曲を検索", text: $text).font(.subheadline).autocorrectionDisabled()
                     }.padding(14).background(Palette.surface, in: RoundedRectangle(cornerRadius: 12))
                 }
                 if filter != 3 && !showsFollowsOnly { AddSongsLink(destination: .library) }
@@ -215,14 +214,14 @@ struct LibraryView: View {
     }
     @ViewBuilder private var followedSources: some View {
         if visibleFollows.isEmpty {
-            EmptyPanel(symbol: filter == 5 ? "music.mic" : "dot.radiowaves.left.and.right",
-                       title: text.isEmpty ? (filter == 5 ? "フォロー中のアーティストはありません" : "フォロー中の番組や配信元はありません") : "一致する項目がありません",
+            EmptyPanel(symbol: "music.mic",
+                       title: text.isEmpty ? "フォロー中のアーティストはありません" : "一致する項目がありません",
                        detail: text.isEmpty ? "フォローするとここに表示されます。" : "検索する名前を変えてください。")
         }
         ForEach(visibleFollows) { FollowLink(source: $0, size: 62) }
-        if showsFollowsOnly && text.isEmpty, let openFollowSearch {
-            Button { openFollowSearch(filter == 5 ? "artist" : "podcast") } label: {
-                Label(filter == 5 ? "アーティストを探す" : "ポッドキャストを探す", systemImage: "magnifyingglass")
+        if showsFollowsOnly && text.isEmpty, let openArtistSearch {
+            Button(action: openArtistSearch) {
+                Label("アーティストを探す", systemImage: "magnifyingglass")
                     .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain)

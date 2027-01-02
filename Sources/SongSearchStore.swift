@@ -10,6 +10,7 @@ final class SongSearchStore: ObservableObject {
     @Published private(set) var moreError: String?
     @Published private(set) var hasMore = false
     private var query = ""
+    private var scope: String?
     private var offset = 0
     private var generation = UUID()
     private let request: ([String: String]) async throws -> EngineResponse
@@ -17,14 +18,15 @@ final class SongSearchStore: ObservableObject {
     init(request: @escaping ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) }) {
         self.request = request
     }
-    func search(_ value: String) async {
+    /// scope: nil finds music, "talk" any video and "live" broadcasts on air.
+    func search(_ value: String, scope: String? = nil) async {
         let token = UUID(); generation = token
-        query = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        query = value.trimmingCharacters(in: .whitespacesAndNewlines); self.scope = scope
         results = []; error = nil; moreError = nil; offset = 0; hasMore = false; loadingMore = false
         searching = !query.isEmpty
         guard searching else { return }
         do {
-            let response = try await request(["op": "search", "query": query, "offset": "0"])
+            let response = try await request(question)
             guard generation == token else { return }
             apply(response)
         } catch {
@@ -38,7 +40,7 @@ final class SongSearchStore: ObservableObject {
         let token = generation
         loadingMore = true; moreError = nil
         do {
-            let response = try await request(["op": "search", "query": query, "offset": String(offset)])
+            let response = try await request(question)
             guard generation == token else { return }
             apply(response)
         } catch {
@@ -46,6 +48,11 @@ final class SongSearchStore: ObservableObject {
             moreError = error.localizedDescription
         }
         loadingMore = false
+    }
+    private var question: [String: String] {
+        var values = ["op": "search", "query": query, "offset": String(offset)]
+        if let scope { values["scope"] = scope }
+        return values
     }
     private func apply(_ response: EngineResponse) {
         var seen = Set(results.map(\.id))

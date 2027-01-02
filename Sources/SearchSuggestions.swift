@@ -55,10 +55,11 @@ final class SearchHistory: ObservableObject {
     static let limit = 10
     @Published private(set) var items: [String]
     private let defaults: UserDefaults
-    private let key = "recentSearches"
-    init(defaults: UserDefaults = .standard) {
+    private let key: String
+    init(defaults: UserDefaults = .standard, key: String = "recentSearches") {
         self.defaults = defaults
-        items = Array((defaults.stringArray(forKey: "recentSearches") ?? []).prefix(Self.limit))
+        self.key = key
+        items = Array((defaults.stringArray(forKey: key) ?? []).prefix(Self.limit))
     }
     func add(_ text: String) {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)

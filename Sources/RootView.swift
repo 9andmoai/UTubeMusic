@@ -21,14 +21,16 @@ struct RootView: View {
     @State private var searchToken = UUID()
     @StateObject private var homeCatalog: CatalogStore
     @StateObject private var searchState: SearchScreenState
+    @StateObject private var talkState: TalkScreenState
     @State private var searchEditing = false
     @State private var keyboardVisible = false
     @State private var showPlayer = false
     @State private var showDownloads = false
     @State private var showSettings = false
-    init(initialTab: Int = 0, homeCatalog: CatalogStore? = nil, searchState: SearchScreenState? = nil) {
+    init(initialTab: Int = 0, homeCatalog: CatalogStore? = nil, searchState: SearchScreenState? = nil, talkState: TalkScreenState? = nil) {
         _tab = State(initialValue: initialTab)
         _searchState = StateObject(wrappedValue: searchState ?? SearchScreenState())
+        _talkState = StateObject(wrappedValue: talkState ?? TalkScreenState())
         _homeCatalog = StateObject(wrappedValue: homeCatalog ?? CatalogStore())
     }
 
@@ -39,7 +41,8 @@ struct RootView: View {
                 Group {
                     switch tab {
                     case 1: searchScreen
-                    case 2: LibraryView(openFollowSearch: { runSearch("", kind: $0) })
+                    case 2: LibraryView(openArtistSearch: { runSearch("", kind: "artist") })
+                    case 3: TalkScreenView(openDownloads: { showDownloads = true }, state: talkState)
                     default: homeScreen
                     }
                 }
@@ -81,21 +84,29 @@ struct RootView: View {
                                 SongArtwork(song: song, size: 42, radius: 6)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(song.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                                    Text(player.preparingIntro ? "冒頭の無音を確認中…" : player.preparingVolume ? "音量を確認中…" : player.resolvingOnline ? "再生を準備中…" : player.buffering ? "通信待ち…" : song.artist).font(.system(size: 11)).foregroundStyle(Palette.secondary).lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        if song.isLive { LiveBadge() }
+                                        Text(player.preparingIntro ? "冒頭の無音を確認中…" : player.preparingVolume ? "音量を確認中…" : player.resolvingOnline ? "再生を準備中…" : player.buffering ? "通信待ち…" : song.artist).font(.system(size: 11)).foregroundStyle(Palette.secondary).lineLimit(1)
+                                    }
                                 }
                                 Spacer(minLength: 0)
                             }.frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel("再生画面を開く：\(song.title)")
-                        IconButton(symbol: library.song(song.id)?.favorite == true ? "heart.fill" : "heart", label: "お気に入りを切り替え", color: library.song(song.id)?.favorite == true ? Palette.accent : Palette.text, size: 19) { library.toggleFavorite(song) }
+                        if player.parkedMusic != nil {
+                            ReturnToMusicButton(size: 19)
+                        } else if !song.isLive {
+                            IconButton(symbol: library.song(song.id)?.favorite == true ? "heart.fill" : "heart", label: "お気に入りを切り替え", color: library.song(song.id)?.favorite == true ? Palette.accent : Palette.text, size: 19) { library.toggleFavorite(song) }
+                        }
                         IconButton(symbol: player.playbackButtonSymbol, label: player.playbackButtonLabel) { player.toggle() }
                     }.padding(.horizontal, 9).padding(.vertical, 7)
-                    MiniProgress(clock: player.clock, duration: player.duration)
+                    if !song.isLive { MiniProgress(clock: player.clock, duration: player.duration) }
                 }.background(Palette.raised, in: RoundedRectangle(cornerRadius: 11)).clipShape(RoundedRectangle(cornerRadius: 11)).padding(.horizontal, 8).padding(.bottom, 6)
             }
             HStack(spacing: 0) {
                 tabButton(0, title: "ホーム", icon: "house", selected: "house.fill")
                 tabButton(1, title: "検索", icon: "magnifyingglass", selected: "magnifyingglass")
                 tabButton(2, title: "ライブラリ", icon: "square.stack", selected: "square.stack.fill")
+                tabButton(3, title: "トーク", icon: "radio", selected: "radio.fill")
             }.padding(.top, 6).padding(.bottom, 2)
         }.foregroundStyle(Palette.text).background(Palette.background).accessibilityIdentifier("bottom-player-bar")
     }

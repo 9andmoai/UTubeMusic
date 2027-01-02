@@ -21,6 +21,53 @@ private struct PositionSlider: View {
     }
 }
 
+/// About the last hour of a broadcast can be heard again.
+private struct LiveSlider: View {
+    @ObservedObject var clock: PlaybackClock
+    let window: () -> ClosedRange<Double>?
+    let seek: (Double) -> Void
+    let goLive: () -> Void
+    @State private var position: Double = 0
+    @State private var scrubbing = false
+    var body: some View {
+        // The window moves along with the broadcast, so read it whenever the position changes.
+        let range = window()
+        let shown = range ?? 0...1
+        let behind = range.map { max(0, $0.upperBound - position) } ?? 0
+        let late = behind > 30 // Players always stay some seconds behind a broadcast.
+        let value: Double = range == nil ? 1 : min(max(shown.lowerBound, position), shown.upperBound)
+        VStack(spacing: 0) {
+            Slider(value: Binding(get: { value }, set: { position = $0 }), in: shown) { editing in
+                scrubbing = editing
+                if !editing { seek(position) }
+            }.tint(Palette.text).disabled(range == nil).accessibilityLabel("ライブの再生位置")
+                .accessibilityValue(late ? Song.clock(behind) + "前" : "最新")
+            HStack {
+                Text(late ? "-" + Song.clock(behind) : " ").font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.secondary)
+                Spacer()
+                Button(action: goLive) {
+                    HStack(spacing: 6) {
+                        if late { Image(systemName: "forward.end.fill").font(.system(size: 11)).foregroundStyle(Palette.secondary) }
+                        LiveBadge().opacity(late ? 0.5 : 1)
+                    }.frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(!late).accessibilityLabel(late ? "最新の放送へ進む" : "最新の放送を再生中")
+            }
+        }
+        .onAppear { position = clock.elapsed }
+        .onChange(of: clock.elapsed) { _, value in if !scrubbing { position = value } }
+    }
+}
+
+/// One tap from a talk or a broadcast back to the music that was playing before it.
+struct ReturnToMusicButton: View {
+    var size: CGFloat = 24
+    @EnvironmentObject private var player: PlayerStore
+    var body: some View {
+        IconButton(symbol: "music.note.list", label: "聴いていた音楽に戻る", color: Palette.accent, size: size) { player.returnToMusic() }
+            .accessibilityIdentifier("return-to-music")
+    }
+}
+
 @MainActor
 struct NowPlayingView: View {
     @EnvironmentObject private var player: PlayerStore
@@ -58,26 +105,48 @@ struct NowPlayingView: View {
                                 Text(song.artist).font(.subheadline).foregroundStyle(Palette.secondary).lineLimit(1)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             let favorite = library.song(song.id)?.favorite == true
-                            IconButton(symbol: favorite ? "heart.fill" : "heart", label: favorite ? "お気に入りから外す" : "お気に入りに追加", color: favorite ? Palette.accent : Palette.text, size: 24) { library.toggleFavorite(song) }
+                            if player.parkedMusic != nil { ReturnToMusicButton() }
+                            if !song.isLive {
+                                IconButton(symbol: favorite ? "heart.fill" : "heart", label: favorite ? "お気に入りから外す" : "お気に入りに追加", color: favorite ? Palette.accent : Palette.text, size: 24) { library.toggleFavorite(song) }
+                            }
                         }
-                        PositionSlider(clock: player.clock, duration: player.duration) { player.seek($0) }
+                        if song.isLive {
+                            LiveSlider(clock: player.clock, window: { player.liveWindow }, seek: { player.seek($0) }, goLive: { player.goLive() })
+                        } else {
+                            PositionSlider(clock: player.clock, duration: player.duration) { player.seek($0) }
+                        }
+                        let talk = song.isLive || player.playbackSource.isPodcast
                         HStack(spacing: 0) {
-                            IconButton(symbol: "shuffle", label: player.queue.shuffled ? "シャッフルをオフ" : "シャッフルをオン", color: player.queue.shuffled ? Palette.accent : Palette.secondary) { player.toggleShuffle() }
+                            if song.isLive { Spacer(minLength: 0) }
+                            if talk {
+                                IconButton(symbol: "gobackward.15", label: "15秒戻す", size: 24) { player.skip(-15) }
+                            } else {
+                                IconButton(symbol: "shuffle", label: player.queue.shuffled ? "シャッフルをオフ" : "シャッフルをオン", color: player.queue.shuffled ? Palette.accent : Palette.secondary) { player.toggleShuffle() }
+                            }
                             Spacer(minLength: 0)
-                            IconButton(symbol: "backward.end.fill", label: "前の曲", size: 29) { player.previous() }
-                            Spacer(minLength: 0)
+                            if !song.isLive {
+                                IconButton(symbol: "backward.end.fill", label: "前の曲", size: 29) { player.previous() }
+                                Spacer(minLength: 0)
+                            }
                             Button { player.toggle() } label: {
                                 Image(systemName: player.playbackButtonSymbol)
                                     .font(.system(size: 29, weight: .semibold)).offset(x: player.playbackButtonSymbol == "pause.fill" ? 0 : 2)
                                     .foregroundStyle(.black).frame(width: 76, height: 76).background(Palette.text, in: Circle())
                             }.buttonStyle(.plain).accessibilityLabel(player.playbackButtonLabel)
                             Spacer(minLength: 0)
-                            IconButton(symbol: "forward.end.fill", label: "次の曲", size: 29) { player.next() }
-                            Spacer(minLength: 0)
-                            IconButton(symbol: player.queue.repeatMode.symbol, label: player.queue.repeatMode.label + "・切り替え", color: player.queue.repeatMode == .off ? Palette.secondary : Palette.accent) { player.toggleRepeat() }
+                            if !song.isLive {
+                                IconButton(symbol: "forward.end.fill", label: "次の曲", size: 29) { player.next() }
+                                Spacer(minLength: 0)
+                            }
+                            if talk {
+                                IconButton(symbol: "goforward.30", label: "30秒進める", size: 24) { player.skip(30) }
+                            } else {
+                                IconButton(symbol: player.queue.repeatMode.symbol, label: player.queue.repeatMode.label + "・切り替え", color: player.queue.repeatMode == .off ? Palette.secondary : Palette.accent) { player.toggleRepeat() }
+                            }
+                            if song.isLive { Spacer(minLength: 0) }
                         }
                         HStack {
-                            Label(library.isAvailable(song) ? "オフラインで再生" : player.resolvingOnline ? "再生を準備中…" : player.buffering ? "通信待ち…" : player.alternateAudioID != nil ? "公式音源版で再生" : "オンラインで再生", systemImage: library.isAvailable(song) ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right").font(.caption).foregroundStyle(Palette.secondary)
+                            Label(status(song), systemImage: library.isAvailable(song) ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right").font(.caption).foregroundStyle(Palette.secondary)
                             Spacer()
                             IconButton(symbol: "list.bullet", label: "再生キュー") { showQueue = true }
                         }.padding(.top, 4)
@@ -103,6 +172,13 @@ struct NowPlayingView: View {
             .loadsLyrics(lyrics)
             .fullScreenCover(isPresented: $showLyrics) { LyricsView(lyrics: lyrics) }
             .appFeedback()
+    }
+    private func status(_ song: Song) -> String {
+        if library.isAvailable(song) { return "オフラインで再生" }
+        if player.resolvingOnline { return "再生を準備中…" }
+        if player.buffering { return "通信待ち…" }
+        if song.isLive { return "ライブ配信" }
+        return player.alternateAudioID != nil ? "公式音源版で再生" : "オンラインで再生"
     }
 }
 

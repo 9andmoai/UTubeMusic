@@ -52,6 +52,39 @@ struct FollowSearchResults: View {
     }
 }
 
+private struct FollowArtwork: View {
+    let source: FollowSource
+    let size: CGFloat
+    var body: some View {
+        if source.kind == "podcast" {
+            PodcastArtwork(source: source, size: size)
+        } else {
+            PlaylistArtwork(name: source.title, size: size, cover: source.thumbnail)
+                .clipShape(RoundedRectangle(cornerRadius: source.kind == "artist" ? size / 2 : 8))
+        }
+    }
+}
+
+/// Covers side by side, like the shelves of the home tab.
+struct FollowShelf: View {
+    let sources: [FollowSource]
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 16) {
+                ForEach(sources) { source in
+                    NavigationLink { FollowDetailView(source: source) } label: {
+                        VStack(alignment: .leading, spacing: 9) {
+                            FollowArtwork(source: source, size: 146)
+                            Text(source.title).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+                            Text(source.subtitle.isEmpty ? source.label : source.subtitle).font(.caption).foregroundStyle(Palette.secondary).lineLimit(1)
+                        }.frame(width: 146, alignment: .leading).foregroundStyle(Palette.text).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
 struct FollowLink: View {
     let source: FollowSource
     var size: CGFloat = 52
@@ -59,12 +92,7 @@ struct FollowLink: View {
     var body: some View {
         NavigationLink { FollowDetailView(source: source) } label: {
             HStack(spacing: 12) {
-                if source.kind == "podcast" {
-                    PodcastArtwork(source: source, size: size)
-                } else {
-                    PlaylistArtwork(name: source.title, size: size, cover: source.thumbnail)
-                        .clipShape(RoundedRectangle(cornerRadius: source.kind == "artist" ? size / 2 : 8))
-                }
+                FollowArtwork(source: source, size: size)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(source.title).font(.headline)
                     Text(source.subtitle.isEmpty ? source.label : source.subtitle).font(.caption).foregroundStyle(Palette.secondary)
@@ -191,7 +219,7 @@ struct FollowDetailView: View {
                     }.pickerStyle(.segmented)
                     PrimaryButton(title: "上から連続再生", symbol: "play.fill") { play(first) }
                     ForEach(tracks) { episode in
-                        SongRow(song: episode, subtitle: UserDefaults.standard.bool(forKey: "episode.finished." + episode.id) ? "再生済み" : (player.episodePosition(episode.id) > 0 ? "続きから · " + Song.clock(player.episodePosition(episode.id)) : episode.timeLabel),
+                        SongRow(song: episode, subtitle: player.episodeLabel(episode),
                                 actionLabel: "\(episode.title)を再生") {
                             play(episode)
                         } more: { songMenu = episode }

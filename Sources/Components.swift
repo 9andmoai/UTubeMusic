@@ -152,6 +152,15 @@ struct EmptyPanel: View {
     }
 }
 
+struct LiveBadge: View {
+    var body: some View {
+        Text("LIVE").font(.system(size: 9, weight: .heavy)).tracking(0.5).foregroundStyle(.white)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(Color(red: 0.84, green: 0.16, blue: 0.16), in: RoundedRectangle(cornerRadius: 4))
+            .fixedSize().accessibilityLabel("ライブ")
+    }
+}
+
 struct SongRow: View {
     let song: Song
     var subtitle: String? = nil
@@ -169,7 +178,10 @@ struct SongRow: View {
                     SongArtwork(song: song)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(song.title).font(.subheadline.weight(.semibold)).foregroundStyle(player.current?.id == song.id ? Palette.accent : Palette.text).lineLimit(2)
-                        Text(subtitle ?? song.artist).font(.caption).foregroundStyle(Palette.secondary).lineLimit(1)
+                        HStack(spacing: 6) {
+                            if song.isLive { LiveBadge() }
+                            Text(subtitle ?? song.artist).font(.caption).foregroundStyle(Palette.secondary).lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())

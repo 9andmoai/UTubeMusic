@@ -174,6 +174,62 @@ final class ScreenCaptureTests: XCTestCase {
         }
         try await render(RootView(homeCatalog: catalog).environmentObject(library).environmentObject(player).environmentObject(music), name: "native-home")
     }
+    /// Music waits while a broadcast plays from a local file.
+    private func talkingPlayer() async throws -> (LibraryStore, PlayerStore, MusicService, Song) {
+        let (library, old, music, song) = try playableLibrary()
+        old.pause()
+        let keys = ["continuedEpisodes", "continuedEpisode"]
+        for key in keys { UserDefaults.standard.removeObject(forKey: key) }
+        addTeardownBlock { for key in keys { UserDefaults.standard.removeObject(forKey: key) } }
+        let audio = try XCTUnwrap(library.file(song.fileName))
+        let response = try JSONDecoder().decode(EngineResponse.self, from: Data(#"{"ok":true,"url":"https://r1.googlevideo.com/live","live":true}"#.utf8))
+        let player = PlayerStore(library: library, introProbe: { _, _ in nil }, request: { _ in response }, streamItem: { _, _ in AVPlayerItem(url: audio) })
+        player.start([song], at: song)
+        var broadcast = Song(id: "live0000001", title: "【ライブ】最新ニュースを24時間配信中", artist: "画面確認用ニュース", duration: 0)
+        broadcast.live = true
+        player.start([broadcast], at: broadcast, source: .podcast(broadcast.artist))
+        let ready = Date().addingTimeInterval(5)
+        while !(player.playing && !player.continuedEpisodes.isEmpty), Date() < ready { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertTrue(player.isLive); XCTAssertNotNil(player.parkedMusic)
+        return (library, player, music, song)
+    }
+    func testCaptureTalkTabAndReturnToMusic() async throws {
+        let (library, player, music, song) = try await talkingPlayer()
+        defer { player.pause() }
+        try library.toggleFollow(FollowSource(id: "MPSPPLpreview", kind: "publisher", title: "朝の歴史ラジオ", subtitle: "画面確認用", thumbnail: nil))
+        let state = TalkScreenState(search: SongSearchStore { _ in throw AppFailure("Opening the tab must not search") })
+        var frames: [String: CGRect] = [:]
+        try await render(RootView(initialTab: 3, talkState: state).environmentObject(library).environmentObject(player).environmentObject(music)
+            .onPreferenceChange(PlayerLayoutFrames.self) { frames = $0 }, name: "native-talk")
+        XCTAssertGreaterThan(frames["chrome"]?.height ?? 0, 100)
+        player.returnToMusic()
+        XCTAssertEqual(player.current?.id, song.id); XCTAssertNil(player.parkedMusic)
+    }
+    func testCaptureTalkResults() async throws {
+        let (library, player, music, _) = try await talkingPlayer()
+        defer { player.pause() }
+        let response = try JSONDecoder().decode(EngineResponse.self, from: Data(#"{"ok":true,"songs":[{"id":"live0000002","title":"駅伝を一緒に応援するライブ","artist":"画面確認用スポーツ","duration":0,"live":true},{"id":"talk0000002","title":"監督が語る、チーム作りの10年","artist":"画面確認用インタビュー","duration":4210},{"id":"talk0000003","title":"名作落語を聴く夜","artist":"画面確認用寄席","duration":9726}]}"#.utf8))
+        let state = TalkScreenState(search: SongSearchStore { _ in response }, history: SearchHistory(key: "talk-capture"))
+        state.submit("駅伝", remember: false)
+        try await render(RootView(initialTab: 3, talkState: state).environmentObject(library).environmentObject(player).environmentObject(music), name: "native-results-talk")
+        XCTAssertEqual(state.search.results.count, 3)
+    }
+    func testCaptureLivePlayer() async throws {
+        let (library, player, music, _) = try await talkingPlayer()
+        defer { player.pause() }
+        try await render(NowPlayingView().environmentObject(library).environmentObject(player).environmentObject(music), name: "native-live")
+    }
+    func testCapturePodcastPlayer() async throws {
+        let (library, player, music, song) = try playableLibrary()
+        defer { player.pause() }
+        player.start([song], at: song, source: .podcast("画面確認用の番組"))
+        try await render(NowPlayingView().environmentObject(library).environmentObject(player).environmentObject(music), name: "native-podcast")
+    }
+    func testCaptureSavedSongs() async throws {
+        let (library, player, music, _) = try playableLibrary()
+        defer { player.pause() }
+        try await render(NavigationStack { CollectionView() }.environmentObject(library).environmentObject(player).environmentObject(music), name: "native-saved-songs")
+    }
     func testCaptureNativePlayer() async throws {
         let library = LibraryStore(root: try root())
         let url = library.root.appendingPathComponent("preview-silence.wav")
