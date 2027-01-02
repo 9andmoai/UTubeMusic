@@ -13,16 +13,17 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
   <img src="docs/images/search.png" alt="検索画面" width="190">
   <img src="docs/images/playlist.png" alt="プレイリスト画面。Apple Watchにダウンロードのボタンがある" width="190">
   <img src="docs/images/player.png" alt="再生画面" width="190">
+  <img src="docs/images/talk.png" alt="トーク画面。ライブ配信と、対談や落語などのジャンルが並ぶ" width="190">
 </p>
 
 ## どれを使うか
 
 | やりたいこと | ダウンロードするファイル | 入れるのに使うもの |
 | --- | --- | --- |
-| **iPhoneだけで聴く** | [UTubeMusic-0.5.2-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.5.2/UTubeMusic-0.5.2-unsigned.ipa) | [普通のSideStore](https://docs.sidestore.io/docs/installation/install) |
-| **Apple Watchでも聴く** | [UTubeMusic-0.5.2-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.5.2/UTubeMusic-0.5.2-Watch-unsigned.ipa) | [SideStore（Watch対応版）](https://github.com/9andmoai/Fairway#入れ方) |
+| **iPhoneだけで聴く** | [UTubeMusic-0.6.0-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.6.0/UTubeMusic-0.6.0-unsigned.ipa) | [普通のSideStore](https://docs.sidestore.io/docs/installation/install) |
+| **Apple Watchでも聴く** | [UTubeMusic-0.6.0-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.6.0/UTubeMusic-0.6.0-Watch-unsigned.ipa) | [SideStore（Watch対応版）](https://github.com/9andmoai/Fairway#入れ方) |
 
-変更点とハッシュ値は[0.5.2のRelease](https://github.com/9andmoai/UTubeMusic/releases/tag/v0.5.2)にあります。
+変更点とハッシュ値は[0.6.0のRelease](https://github.com/9andmoai/UTubeMusic/releases/tag/v0.6.0)にあります。
 
 ## 入れ方
 
@@ -66,7 +67,7 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
 ## 動作環境
 
 iOS 17以降のiPhoneと、watchOS 10以降のApple Watchです。画面は日本語です。
-0.5.2はiPhoneシミュレーターでの自動テストに通っています。iPhoneとApple Watchの実機では、まだ確かめていません。
+0.6.0はiPhoneシミュレーターでの自動テストに通っています。iPhoneとApple Watchの実機では、まだ確かめていません。ライブ配信と長い曲の再生も、実際のiPhoneではまだ試していません。
 
 ## 開発者向け
 
@@ -80,7 +81,7 @@ iOS 17以降のiPhoneと、watchOS 10以降のApple Watchです。画面は日�
 
 ## English
 
-UTube Music saves music and podcasts on your iPhone for offline listening, and sends them to Apple Watch so you can leave the phone at home. It is not on the App Store: you install it with SideStore and a free Apple Account. The UI is in Japanese.
+UTube Music saves music and podcasts on your iPhone for offline listening, and sends them to Apple Watch so you can leave the phone at home. It is not on the App Store: you install it with SideStore and a free Apple Account. The UI is in Japanese. The 「トーク」 tab plays the sound of live broadcasts, talks and podcasts, apart from your music.
 
 This is an unofficial personal project, not affiliated with YouTube, YouTube Music or Spotify. Only save content you have the right or permission to download.
 
@@ -88,8 +89,8 @@ This is an unofficial personal project, not affiliated with YouTube, YouTube Mus
 
 | You want | Download | Installer |
 | --- | --- | --- |
-| **iPhone only** | [UTubeMusic-0.5.2-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.5.2/UTubeMusic-0.5.2-unsigned.ipa) | [Regular SideStore](https://docs.sidestore.io/docs/installation/install) |
-| **iPhone + Apple Watch** | [UTubeMusic-0.5.2-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.5.2/UTubeMusic-0.5.2-Watch-unsigned.ipa) | [Watch-enabled SideStore](https://github.com/9andmoai/Fairway#first-install) |
+| **iPhone only** | [UTubeMusic-0.6.0-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.6.0/UTubeMusic-0.6.0-unsigned.ipa) | [Regular SideStore](https://docs.sidestore.io/docs/installation/install) |
+| **iPhone + Apple Watch** | [UTubeMusic-0.6.0-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.6.0/UTubeMusic-0.6.0-Watch-unsigned.ipa) | [Watch-enabled SideStore](https://github.com/9andmoai/Fairway#first-install) |
 
 ### Install
 
@@ -102,4 +103,4 @@ You can also build the IPA yourself: fork this repository and run **Build person
 
 To listen on Apple Watch, open the "…" menu of a track or episode, or a playlist, and choose 「Apple Watchにダウンロード」. Once the transfer finishes, the Watch plays it without the iPhone.
 
-Requires iOS 17 or later, and watchOS 10 or later for the Watch app. Version 0.5.2 passes the automated tests on the iPhone simulator; it has not been checked on a real iPhone or Apple Watch yet. Licensed under [MIT](LICENSE).
+Requires iOS 17 or later, and watchOS 10 or later for the Watch app. Version 0.6.0 passes the automated tests on the iPhone simulator; it has not been checked on a real iPhone or Apple Watch yet. Licensed under [MIT](LICENSE).
