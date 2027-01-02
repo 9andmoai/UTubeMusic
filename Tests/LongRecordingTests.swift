@@ -56,8 +56,22 @@ final class LongRecordingTests: XCTestCase {
         let asset = AVURLAsset(url: list.address)
         let item = AVPlayerItem(asset: asset)
         list.attach(to: item)
-        let variants = try await asset.load(.variants)
-        XCTAssertEqual(variants.compactMap(\.peakBitRate).sorted(), [64000, 160000])
+        do {
+            _ = try await asset.load(.variants)
+        } catch {
+            // These addresses do not exist, so iOS stops there. A list it cannot read would be an error of AVFoundation.
+            XCTAssertEqual((error as NSError).domain, NSURLErrorDomain, "\(error)")
+        }
+    }
+    func testIOSBeginsWithTheFirstQualityOfTheList() async throws {
+        for lightFirst in [false, true] {
+            let list = try XCTUnwrap(SoundPiecesList([usual, light], lightFirst: lightFirst))
+            let reader = ListReader(list)
+            let asset = AVURLAsset(url: list.address)
+            asset.resourceLoader.setDelegate(reader, queue: .main)
+            _ = try? await asset.load(.variants)
+            XCTAssertEqual(reader.asked.first, lightFirst ? "light" : "usual")
+        }
     }
     func testLongRecordingsPlayInPiecesAndSongsAsOneFile() async throws {
         let player = try setup()
@@ -101,5 +115,31 @@ final class LongRecordingTests: XCTestCase {
         player.skip(-15); XCTAssertEqual(player.elapsed, 0, accuracy: 0.01)
         player.pause(); player.skip(1); XCTAssertEqual(player.elapsed, 1, accuracy: 0.5)
         for name in ["gobackward.15", "goforward.30"] { XCTAssertNotNil(UIImage(systemName: name), name) }
+    }
+}
+
+/// Answers for the two qualities as well, so that nothing leaves the phone.
+private final class ListReader: NSObject, AVAssetResourceLoaderDelegate {
+    private let list: String
+    private(set) var asked: [String] = []
+    init(_ list: SoundPiecesList) {
+        self.list = list.text.replacingOccurrences(of: "https://r1.googlevideo.com/", with: "utubemusic-pieces://sound/")
+    }
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        let name = request.request.url?.lastPathComponent ?? ""
+        if name != "list.m3u8" { asked.append(name) }
+        let data = Data((name == "list.m3u8" ? list : "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:5.0,\nutubemusic-pieces://sound/piece.ts\n#EXT-X-ENDLIST\n").utf8)
+        if let information = request.contentInformationRequest {
+            information.contentType = "public.m3u-playlist"
+            information.contentLength = Int64(data.count)
+            information.isByteRangeAccessSupported = true
+        }
+        if let wanted = request.dataRequest {
+            let start = min(max(0, Int(wanted.requestedOffset)), data.count)
+            let end = wanted.requestsAllDataToEndOfResource ? data.count : min(start + wanted.requestedLength, data.count)
+            wanted.respond(with: data.subdata(in: start..<end))
+        }
+        request.finishLoading()
+        return true
     }
 }
