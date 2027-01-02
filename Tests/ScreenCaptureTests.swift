@@ -294,6 +294,15 @@ final class ScreenCaptureTests: XCTestCase {
         await readPictures(group.stations)
         try await render(NavigationStack { StationGroupView(group: group) }.environmentObject(library).environmentObject(player).environmentObject(music), name: "native-stations")
     }
+    /// Every chosen logo at once, to look for one that is cut off, blurred or missing.
+    func testCaptureEveryLogo() async throws {
+        let stations = StationGroup.all.flatMap(\.stations)
+        await readPictures(stations)
+        let grid = LazyVGrid(columns: Array(repeating: GridItem(.fixed(56), spacing: 6), count: 6), spacing: 6) {
+            ForEach(stations) { StationArtwork(source: $0, size: 56).clipShape(RoundedRectangle(cornerRadius: 10)) }
+        }.padding(.vertical, 60).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Palette.background)
+        try await render(grid, name: "native-logos")
+    }
     func testCaptureStationPlayerAndItsPage() async throws {
         let station = try self.station("湘南ビーチFM")
         let (library, player, music) = try await listeningPlayer(station)

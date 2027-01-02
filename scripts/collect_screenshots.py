@@ -10,7 +10,7 @@ NAMES = ("native-home", "native-player", "native-search-playing", "native-search
          "native-preview", "native-download-menu", "native-download-library", "native-download-selection", "native-settings", "native-intro-skip",
          "native-search-keyboard", "native-search-restored", "native-lyrics", "native-inline-lyrics", "native-talk", "native-results-talk",
          "native-live", "native-podcast", "native-saved-songs", "native-talk-start", "native-radio", "native-radio-bottom", "native-stations",
-         "native-station-player", "native-station-page", "native-channel-page", "native-podcast-page", "native-results-radio", "native-search-radio")
+         "native-logos", "native-station-player", "native-station-page", "native-channel-page", "native-podcast-page", "native-results-radio", "native-search-radio")
 found = set()
 
 

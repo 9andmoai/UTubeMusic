@@ -80,6 +80,9 @@ actor StationLogos {
         let cache = NSCache<NSString, UIImage>(); cache.totalCostLimit = 20 * 1024 * 1024; return cache
     }()
     private var pending: [String: Task<UIImage?, Never>] = [:]
+    /// When nothing was found. Looking again each time the row appears would only waste data.
+    private var missing: [String: TimeInterval] = [:]
+    private static let patience: TimeInterval = 600
     private let load: (URL) async -> Data?
     private let page: (URL) async -> (String, URL)?
 
@@ -102,10 +105,12 @@ actor StationLogos {
         let key = source.id + " " + (source.thumbnail ?? "")
         if let image = recent.object(forKey: key as NSString) { return image }
         if let task = pending[key] { return await task.value }
+        if let time = missing[key], ProcessInfo.processInfo.systemUptime - time < Self.patience { return nil }
         let task = Task { await self.find(source).map(LogoTile.draw) }
         pending[key] = task
         let image = await task.value
         pending[key] = nil
+        missing[key] = image == nil ? ProcessInfo.processInfo.systemUptime : nil
         if let image { recent.setObject(image, forKey: key as NSString, cost: LogoTile.side * LogoTile.side * 4) }
         return image
     }

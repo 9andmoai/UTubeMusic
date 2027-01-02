@@ -103,7 +103,7 @@ final class RadioTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(FollowSource.self, from: JSONEncoder().encode(station)), station)
         let song = try XCTUnwrap(station.broadcast)
         XCTAssertEqual(try JSONDecoder().decode(Song.self, from: JSONEncoder().encode(song)).station, station.address)
-        XCTAssertEqual(song.artist, "ラジオ局 · 日本")
+        XCTAssertEqual(song.artist, "日本"); XCTAssertEqual(station.introduction, "ラジオ局 · 日本"); XCTAssertEqual(source.introduction, "配信元")
         for stream in [nil, "", "http://radio.example/live", "file:///etc/hosts"] {
             var unsafe = station; unsafe.stream = stream
             XCTAssertNil(unsafe.broadcast, stream ?? "nil")
@@ -143,7 +143,7 @@ final class RadioTests: XCTestCase {
             return (Data(answer.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: works ? 200 : 502, httpVersion: nil, headerFields: nil)))
         }
         let found = try await directory.search("  zzz  ")
-        XCTAssertEqual(found.map(\.title), ["Alpha FM", "Beta FM"]); XCTAssertEqual(found.map(\.detail), ["ラジオ局 · 日本", "ラジオ局 · 日本"])
+        XCTAssertEqual(found.map(\.title), ["Alpha FM", "Beta FM"]); XCTAssertEqual(found.map(\.detail), ["日本", "日本"])
         XCTAssertEqual(found.map(\.thumbnail), ["https://radio.example/a.png", nil])
         XCTAssertEqual(requests.compactMap { $0.url?.host?.prefix(3) }, ["de1", "de2"])
         func value(_ name: String) -> String? {
@@ -249,6 +249,10 @@ final class RadioTests: XCTestCase {
         drawn.thumbnail = "https://ui-avatars.com/api/?name=Test"; drawn.homepage = nil
         let nothing = await logos.image(for: drawn)
         XCTAssertNil(nothing); XCTAssertEqual(asked.count, 2)
+        var unknown = station
+        unknown.thumbnail = "https://radio.example/gone.png"; unknown.homepage = nil
+        for _ in 0..<2 { _ = await logos.image(for: unknown) }
+        XCTAssertEqual(asked.last, "gone.png"); XCTAssertEqual(asked.count, 3, "A missing logo is not looked for each time the row appears")
         drawn.thumbnail = "https://radio.example/touch.png"
         let listed = await logos.image(for: drawn)
         XCTAssertNotNil(listed); XCTAssertEqual(pages, 1, "A clear logo needs no page")

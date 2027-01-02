@@ -22,10 +22,9 @@ struct FollowSource: Identifiable, Codable, Equatable {
         default: return "ポッドキャスト"
         }
     }
-    var detail: String {
-        if subtitle.isEmpty { return label }
-        return isStation ? label + " · " + subtitle : subtitle
-    }
+    var detail: String { subtitle.isEmpty ? label : subtitle }
+    /// Where there is room for both, and nothing else says that it is a station.
+    var introduction: String { isStation && !subtitle.isEmpty ? label + " · " + subtitle : label }
     var symbol: String {
         switch kind {
         case "station": return "radio"
@@ -235,7 +234,7 @@ struct FollowDetailView: View {
                 }
                 if let publisher = feed?.publisher { FollowLink(source: publisher) }
                 HStack {
-                    Text(displayed.isStation ? displayed.detail : displayed.label).foregroundStyle(Palette.secondary)
+                    Text(displayed.introduction).foregroundStyle(Palette.secondary)
                     Spacer()
                     TextActionButton(followed ? "フォロー解除" : "フォローする") {
                         do { try library.toggleFollow(displayed) }

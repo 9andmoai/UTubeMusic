@@ -13,17 +13,17 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
   <img src="docs/images/search.png" alt="検索画面" width="190">
   <img src="docs/images/playlist.png" alt="プレイリスト画面。Apple Watchにダウンロードのボタンがある" width="190">
   <img src="docs/images/player.png" alt="再生画面" width="190">
-  <img src="docs/images/talk.png" alt="トーク画面。ライブ配信と、対談や落語などのジャンルが並ぶ" width="190">
+  <img src="docs/images/talk.png" alt="ラジオ画面。ラジオ局とライブ配信の入口が並ぶ" width="190">
 </p>
 
 ## どれを使うか
 
 | やりたいこと | ダウンロードするファイル | 入れるのに使うもの |
 | --- | --- | --- |
-| **iPhoneだけで聴く** | [UTubeMusic-0.6.0-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.6.0/UTubeMusic-0.6.0-unsigned.ipa) | [普通のSideStore](https://docs.sidestore.io/docs/installation/install) |
-| **Apple Watchでも聴く** | [UTubeMusic-0.6.0-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.6.0/UTubeMusic-0.6.0-Watch-unsigned.ipa) | [SideStore（Watch対応版）](https://github.com/9andmoai/Fairway#入れ方) |
+| **iPhoneだけで聴く** | [UTubeMusic-0.7.0-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.7.0/UTubeMusic-0.7.0-unsigned.ipa) | [普通のSideStore](https://docs.sidestore.io/docs/installation/install) |
+| **Apple Watchでも聴く** | [UTubeMusic-0.7.0-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.7.0/UTubeMusic-0.7.0-Watch-unsigned.ipa) | [SideStore（Watch対応版）](https://github.com/9andmoai/Fairway#入れ方) |
 
-変更点とハッシュ値は[0.6.0のRelease](https://github.com/9andmoai/UTubeMusic/releases/tag/v0.6.0)にあります。
+変更点とハッシュ値は[0.7.0のRelease](https://github.com/9andmoai/UTubeMusic/releases/tag/v0.7.0)にあります。
 
 ## 入れ方
 
@@ -48,9 +48,9 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
 ## できること
 
 - 曲・アルバム・プレイリスト・アーティストを探して、そのまま再生する
-- ライブ配信、対談や落語などの動画、ポッドキャストを、「トーク」タブで音声だけ聴く。聴いていた音楽には、ボタン1つで戻れる
+- ラジオ局、ライブ配信、対談や落語などの動画、ポッドキャストを、「ラジオ」タブで聴く。聴いていた音楽には、ボタン1つで戻れる
 - 曲を保存して、オフラインで聴く。プレイリストの一括ダウンロードもできる
-- お気に入りとプレイリストを作り、番組やアーティストをフォローする
+- お気に入りとプレイリストを作り、アーティスト・番組・チャンネル・ラジオ局をフォローする
 - 再生に合わせて動く歌詞を見る（歌詞がある曲だけ）
 - 冒頭の無音を飛ばす、曲ごとの音量の差を抑える
 
@@ -59,6 +59,7 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
 | 症状 | 対処 |
 | --- | --- |
 | 曲を取得できない | YouTube側の仕様や制限で失敗することがあります。ログインが必要なものには対応していません。ライブ配信は聴けますが、保存はできません |
+| 聴きたいラジオ局が見つからない | TBSラジオやニッポン放送などの大手は、ほかのアプリに生放送を出していないので聴けません。番組名で「ポッドキャスト」を探すと、見つかることがあります |
 | アプリが期限切れで開かない | 削除せずに、SideStoreの「My Apps」でRefreshします |
 | Watchに入らない | [Fairwayの「困ったとき」](https://github.com/9andmoai/Fairway#困ったとき)と同じ方法で直します |
 | リストから外した曲がWatchに残る | そういう作りです。Watchの「ダウンロード」で確認できます |
@@ -67,12 +68,13 @@ App Storeにはないので、SideStoreを使って、無料のApple Accountで�
 ## 動作環境
 
 iOS 17以降のiPhoneと、watchOS 10以降のApple Watchです。画面は日本語です。
-0.6.0はiPhoneシミュレーターでの自動テストに通っています。iPhoneとApple Watchの実機では、まだ確かめていません。ライブ配信と長い曲の再生も、実際のiPhoneではまだ試していません。
+0.7.0はiPhoneシミュレーターでの自動テストに通っています。iPhoneとApple Watchの実機では、まだ確かめていません。ラジオ局・ライブ配信・長い曲の再生も、実際のiPhoneではまだ試していません。
 
 ## 開発者向け
 
 - 自分でビルドする：リポジトリをForkし、「Actions」の「Build personal iPhone app」（[ios.yml](.github/workflows/ios.yml)）を手動で実行します。15分ほどで終わり、IPAは「Artifacts」に1日だけ残ります。公開リポジトリでだけ動きます
 - 画面はSwiftUI（[Sources](Sources)、[Watch](Watch)）、曲の検索と取得はPython（[Python](Python)）です
+- ラジオ局の一覧は [stations.json](Sources/stations.json) と、公開の放送局データベース [Radio Browser](https://www.radio-browser.info/) です
 - 直したことと、これからの目標：[docs/ROADMAP.md](docs/ROADMAP.md)
 - 過去の変更・検証の記録：[docs/old](docs/old/README.md)
 - [ライセンス（MIT）](LICENSE) · [使っているソフトのライセンス](THIRD_PARTY_BASE.txt)
@@ -81,7 +83,7 @@ iOS 17以降のiPhoneと、watchOS 10以降のApple Watchです。画面は日�
 
 ## English
 
-UTube Music saves music and podcasts on your iPhone for offline listening, and sends them to Apple Watch so you can leave the phone at home. It is not on the App Store: you install it with SideStore and a free Apple Account. The UI is in Japanese. The 「トーク」 tab plays the sound of live broadcasts, talks and podcasts, apart from your music.
+UTube Music saves music and podcasts on your iPhone for offline listening, and sends them to Apple Watch so you can leave the phone at home. It is not on the App Store: you install it with SideStore and a free Apple Account. The UI is in Japanese. The 「ラジオ」 tab plays radio stations, live broadcasts, talks and podcasts, apart from your music.
 
 This is an unofficial personal project, not affiliated with YouTube, YouTube Music or Spotify. Only save content you have the right or permission to download.
 
@@ -89,8 +91,8 @@ This is an unofficial personal project, not affiliated with YouTube, YouTube Mus
 
 | You want | Download | Installer |
 | --- | --- | --- |
-| **iPhone only** | [UTubeMusic-0.6.0-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.6.0/UTubeMusic-0.6.0-unsigned.ipa) | [Regular SideStore](https://docs.sidestore.io/docs/installation/install) |
-| **iPhone + Apple Watch** | [UTubeMusic-0.6.0-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.6.0/UTubeMusic-0.6.0-Watch-unsigned.ipa) | [Watch-enabled SideStore](https://github.com/9andmoai/Fairway#first-install) |
+| **iPhone only** | [UTubeMusic-0.7.0-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.7.0/UTubeMusic-0.7.0-unsigned.ipa) | [Regular SideStore](https://docs.sidestore.io/docs/installation/install) |
+| **iPhone + Apple Watch** | [UTubeMusic-0.7.0-Watch-unsigned.ipa](https://github.com/9andmoai/UTubeMusic/releases/download/v0.7.0/UTubeMusic-0.7.0-Watch-unsigned.ipa) | [Watch-enabled SideStore](https://github.com/9andmoai/Fairway#first-install) |
 
 ### Install
 

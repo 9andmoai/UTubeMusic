@@ -50,12 +50,24 @@ private struct LiveSlider: View {
                         if late { Image(systemName: "forward.end.fill").font(.system(size: 11)).foregroundStyle(Palette.secondary) }
                         LiveBadge().opacity(late ? 0.5 : 1)
                     }.frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(!late).accessibilityLabel(late ? "最新の放送へ進む" : "最新の放送を再生中")
+                }.buttonStyle(.plain).allowsHitTesting(late).accessibilityLabel(late ? "最新の放送へ進む" : "最新の放送を再生中")
             }
         }
         .onAppear { position = clock.elapsed }
         .onChange(of: clock.elapsed) { _, value in if !scrubbing { position = value } }
     }
+}
+
+/// A station has no position to choose. This takes the place and the height of the slider.
+private struct StationLine: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            line
+            LiveBadge()
+            line
+        }.frame(minHeight: 44)
+    }
+    private var line: some View { Capsule().fill(Palette.secondary.opacity(0.35)).frame(height: 4).accessibilityHidden(true) }
 }
 
 /// One tap from a talk or a broadcast back to the music that was playing before it.
@@ -117,7 +129,7 @@ struct NowPlayingView: View {
                         HStack(spacing: 16) {
                             VStack(alignment: .leading, spacing: 9) {
                                 Text(song.title).font(.system(size: 25, weight: .bold)).tracking(-0.7).lineLimit(2)
-                                if let show { ShowButton(title: show.isStation ? show.detail : show.title) { page = show } }
+                                if let show { ShowButton(title: show.isStation ? show.introduction : show.title) { page = show } }
                                 else { Text(song.artist).font(.subheadline).foregroundStyle(Palette.secondary).lineLimit(1) }
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             let favorite = library.song(song.id)?.favorite == true
@@ -126,7 +138,9 @@ struct NowPlayingView: View {
                                 IconButton(symbol: favorite ? "heart.fill" : "heart", label: favorite ? "お気に入りから外す" : "お気に入りに追加", color: favorite ? Palette.accent : Palette.text, size: 24) { library.toggleFavorite(song) }
                             }
                         }
-                        if song.isLive {
+                        if song.station != nil {
+                            StationLine()
+                        } else if song.isLive {
                             LiveSlider(clock: player.clock, window: { player.liveWindow }, seek: { player.seek($0) }, goLive: { player.goLive() })
                         } else {
                             PositionSlider(clock: player.clock, duration: player.duration) { player.seek($0) }
