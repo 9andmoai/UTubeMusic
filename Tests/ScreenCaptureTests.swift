@@ -205,6 +205,15 @@ final class ScreenCaptureTests: XCTestCase {
         player.returnToMusic()
         XCTAssertEqual(player.current?.id, song.id); XCTAssertNil(player.parkedMusic)
     }
+    func testCaptureTalkTabBeforeAnythingWasHeard() async throws {
+        for key in ["continuedEpisodes", "continuedEpisode"] { UserDefaults.standard.removeObject(forKey: key) }
+        let library = LibraryStore(root: try root())
+        let player = PlayerStore(library: library, introProbe: { _, _ in nil })
+        let music = MusicService(library: library)
+        let state = TalkScreenState(search: SongSearchStore { _ in throw AppFailure("Opening the tab must not search") })
+        try await render(RootView(initialTab: 3, talkState: state).environmentObject(library).environmentObject(player).environmentObject(music), name: "native-talk-start")
+        XCTAssertNil(state.search.error)
+    }
     func testCaptureTalkResults() async throws {
         let (library, player, music, _) = try await talkingPlayer()
         defer { player.pause() }
