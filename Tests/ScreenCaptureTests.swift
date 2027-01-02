@@ -298,6 +298,10 @@ final class ScreenCaptureTests: XCTestCase {
     func testCaptureEveryLogo() async throws {
         let stations = StationGroup.all.flatMap(\.stations)
         await readPictures(stations)
+        for station in stations {
+            let logo = await StationLogos.shared.image(for: station)
+            if logo == nil { print("Missing logo:", station.title) }
+        }
         let grid = LazyVGrid(columns: Array(repeating: GridItem(.fixed(56), spacing: 6), count: 6), spacing: 6) {
             ForEach(stations) { StationArtwork(source: $0, size: 56).clipShape(RoundedRectangle(cornerRadius: 10)) }
         }.padding(.vertical, 60).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Palette.background)
