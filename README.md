@@ -105,4 +105,4 @@ You can also build the IPA yourself: fork this repository and run **Build person
 
 To listen on Apple Watch, open the "…" menu of a track or episode, or a playlist, and choose 「Apple Watchにダウンロード」. Once the transfer finishes, the Watch plays it without the iPhone.
 
-Requires iOS 17 or later, and watchOS 10 or later for the Watch app. Version 0.6.0 passes the automated tests on the iPhone simulator; it has not been checked on a real iPhone or Apple Watch yet. Licensed under [MIT](LICENSE).
+Requires iOS 17 or later, and watchOS 10 or later for the Watch app. Version 0.7.0 passes the automated tests on the iPhone simulator; it has not been checked on a real iPhone or Apple Watch yet. Licensed under [MIT](LICENSE).
