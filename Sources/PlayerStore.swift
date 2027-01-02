@@ -86,6 +86,7 @@ final class PlayerStore: ObservableObject {
     private let player = AVPlayer()
     private let request: ([String: String]) async throws -> EngineResponse
     private let streamItem: (URL, [String: Any]) -> AVPlayerItem
+    private let stationAddress: (String) async -> URL?
     private let library: LibraryStore
     private let connection: Connection
     @Published private(set) var buffering = false
@@ -151,10 +152,11 @@ final class PlayerStore: ObservableObject {
     init(library: LibraryStore, connection: Connection? = nil,
          introProbe: @escaping (URL, [String: String]) async -> Double? = { await IntroSilence.remote($0, headers: $1) },
          request: @escaping ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) },
-         streamItem: @escaping (URL, [String: Any]) -> AVPlayerItem = { AVPlayerItem(asset: AVURLAsset(url: $0, options: $1)) }) {
+         streamItem: @escaping (URL, [String: Any]) -> AVPlayerItem = { AVPlayerItem(asset: AVURLAsset(url: $0, options: $1)) },
+         stationAddress: @escaping (String) async -> URL? = { await RadioDirectory.shared.listened(to: $0) }) {
         recentIntroOffsets.countLimit = 128
         self.introProbe = introProbe
-        self.request = request; self.streamItem = streamItem
+        self.request = request; self.streamItem = streamItem; self.stationAddress = stationAddress
         self.library = library
         self.connection = connection ?? Connection.shared
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
@@ -268,9 +270,9 @@ final class PlayerStore: ObservableObject {
     // MARK: Broadcasts
 
     var isLive: Bool { current?.isLive == true }
-    /// The part of a broadcast that can be heard now. YouTube keeps about the last hour.
+    /// The part of a broadcast that can be heard now. YouTube keeps about the last hour, a radio station nothing.
     var liveWindow: ClosedRange<Double>? {
-        guard isLive, let range = player.currentItem?.seekableTimeRanges.last?.timeRangeValue else { return nil }
+        guard isLive, current?.station == nil, let range = player.currentItem?.seekableTimeRanges.last?.timeRangeValue else { return nil }
         let start = range.start.seconds, end = range.end.seconds
         guard start.isFinite, end.isFinite, end > start else { return nil }
         return start...end
@@ -291,8 +293,11 @@ final class PlayerStore: ObservableObject {
     func start(_ songs: [Song], at song: Song, shuffle: Bool = false, source: PlaybackSource = .library) {
         let available = songs.compactMap { candidate -> Song? in
             let saved = library.song(candidate.id)
-            if let saved, library.isPlayable(saved) { return saved }
-            if source != .library, candidate.hasYouTubeSource {
+            if var saved, library.isPlayable(saved) {
+                saved.show = candidate.show ?? saved.show
+                return saved
+            }
+            if source != .library, candidate.hasYouTubeSource || candidate.station != nil {
                 var stream = candidate
                 stream.onlineOnly = true
                 return stream
@@ -314,7 +319,10 @@ final class PlayerStore: ObservableObject {
     }
 
     func queuedSong(_ id: String) -> Song? {
-        if let saved = library.song(id), library.isPlayable(saved) { return saved }
+        if var saved = library.song(id), library.isPlayable(saved) {
+            saved.show = catalogSongs[id]?.show ?? saved.show
+            return saved
+        }
         return catalogSongs[id]
     }
     private var currentStartOffset: Double {
@@ -418,6 +426,12 @@ final class PlayerStore: ObservableObject {
         resolvingOnline = false
         preview.stop(resume: false)
         pauseMain()
+        if current?.station != nil { closeStation() }
+    }
+    /// A paused station would go on sending sound that nobody hears. Playing connects again, to what is on air then.
+    private func closeStation() {
+        statusObservation = nil; onlineDurationObservation = nil; onlineItem = nil
+        player.replaceCurrentItem(with: nil)
     }
     func toggle() {
         if preview.song != nil { preview.stop(resume: false) }
@@ -691,6 +705,14 @@ final class PlayerStore: ObservableObject {
         if let url = library.file(song.artworkName), let image = UIImage(contentsOfFile: url.path) {
             artwork = Self.mediaArtwork(image); return
         }
+        if let show = song.show, show.isStation {
+            artworkTask = Task { [weak self] in
+                guard let image = await StationLogos.shared.image(for: show), !Task.isCancelled, let self, self.current?.id == song.id else { return }
+                self.artwork = Self.mediaArtwork(image)
+                self.updateNowPlaying()
+            }
+            return
+        }
         guard let url = song.thumbnail.flatMap(URL.init(string:)) else { return }
         artworkTask = Task { [weak self] in
             guard let data = await ArtworkCache.shared.data(for: url), let image = UIImage(data: data),
@@ -782,8 +804,12 @@ final class PlayerStore: ObservableObject {
             recoveryAttempts += 1
             load(current, resumeAt: startPosition, recovering: true)
         } else {
-            stopAfterFailure(online ? "オンライン再生に失敗しました。通信を確認して再生し直してください。" : message)
+            stopAfterFailure(online ? stationFailure ?? "オンライン再生に失敗しました。通信を確認して再生し直してください。" : message)
         }
+    }
+    private var stationFailure: String? {
+        guard let current, current.station != nil else { return nil }
+        return "「\(current.title)」につながりませんでした。放送が止まっているか、局が引っ越した可能性があります。"
     }
     /// One broken song must not end the music. Give up after three in a row.
     /// Without a connection every online song would fail, so stay at this one unless the next is saved.
@@ -811,6 +837,7 @@ final class PlayerStore: ObservableObject {
         // play() looks up the audio when the listener asks for it.
         guard autoplay else { updateNowPlaying(); return }
         resolvingOnline = true; updateNowPlaying()
+        if let address = song.station { openStation(song, at: address, recovering: recovering); return }
         streamTask = Task { [weak self] in
             do {
                 guard let self else { return }
@@ -856,36 +883,55 @@ final class PlayerStore: ObservableObject {
                 pieces?.attach(to: item); self.pieces = pieces
                 self.alternateAudioID = alternate
                 self.setLive(response.live == true)
-                self.onlineItem = item; self.sourceAudioDuration = OnlineTiming.valid(response.audio_duration)
-                self.duration = self.isLive ? 0 : response.song?.duration ?? song.duration
-                // Rounded video/catalog metadata must not force an audio end time.
-                self.onlineDurationObservation = item.observe(\.duration, options: [.initial, .new]) { [weak self, weak item] _, _ in
-                    Task { @MainActor in
-                        guard let self, let item, self.player.currentItem === item else { return }
-                        self.refreshOnlineTiming(item)
-                    }
+                if podcast, self.current?.show == nil, let show = response.song?.show {
+                    // An episode remembered by an older version does not know its channel yet.
+                    self.current?.show = show
+                    self.catalogSongs[song.id]?.show = show
                 }
-                self.loadAhead(item)
-                self.player.replaceCurrentItem(with: item)
-                self.statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-                    Task { @MainActor in
-                        guard let self, self.player.currentItem === item else { return }
-                        if item.status == .failed { self.handleFailure("") }
-                        else if item.status == .readyToPlay {
-                            self.refreshOnlineTiming(item)
-                            self.finishStartReadiness()
-                        }
-                    }
-                }
-                self.refreshOnlineTiming(item)
-                self.resolvingOnline = false
-                self.play()
+                self.open(item, duration: self.isLive ? 0 : response.song?.duration ?? song.duration, sound: response.audio_duration)
             } catch is CancellationError {} catch {
                 guard let self, self.streamGeneration == token else { return }
                 self.resolvingOnline = false; self.preparingIntro = false
                 self.stopAfterFailure(error.localizedDescription)
             }
         }
+    }
+    /// A station's address is known before it plays, so there is nothing to look up first.
+    private func openStation(_ song: Song, at known: URL, recovering: Bool) {
+        let token = streamGeneration, ask = self.stationAddress
+        streamTask = Task { [weak self] in
+            var address = known
+            if recovering, let present = await ask(song.id) { address = present } // It may have moved.
+            guard let self, !Task.isCancelled, self.streamGeneration == token else { return }
+            self.open(self.streamItem(address, [:]), duration: 0, sound: nil)
+            if !recovering { _ = await ask(song.id) }
+        }
+    }
+    private func open(_ item: AVPlayerItem, duration length: Double, sound: Double?) {
+        onlineItem = item; sourceAudioDuration = OnlineTiming.valid(sound)
+        duration = length
+        // Rounded video/catalog metadata must not force an audio end time.
+        onlineDurationObservation = item.observe(\.duration, options: [.initial, .new]) { [weak self, weak item] _, _ in
+            Task { @MainActor in
+                guard let self, let item, self.player.currentItem === item else { return }
+                self.refreshOnlineTiming(item)
+            }
+        }
+        loadAhead(item)
+        player.replaceCurrentItem(with: item)
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, self.player.currentItem === item else { return }
+                if item.status == .failed { self.handleFailure("") }
+                else if item.status == .readyToPlay {
+                    self.refreshOnlineTiming(item)
+                    self.finishStartReadiness()
+                }
+            }
+        }
+        refreshOnlineTiming(item)
+        resolvingOnline = false
+        play()
     }
     private func loadAhead(_ item: AVPlayerItem) {
         guard !isLive else { return } // There is nothing ahead of a broadcast. iOS keeps the right distance itself.
@@ -911,6 +957,7 @@ final class PlayerStore: ObservableObject {
     }
     private func finishPlayback(_ item: AVPlayerItem) {
         guard item === player.currentItem, finishedItem !== item, wantsPlayback, preview.song == nil else { return }
+        if current?.station != nil { handleFailure(""); return } // A station never ends. The connection did.
         if isLive {
             // The broadcast is over. Playing it again asks for it anew and finds the recording.
             finishedItem = item; failedItem = item
@@ -950,7 +997,7 @@ final class PlayerStore: ObservableObject {
                     guard self.connection.online else { self.progress.reset(); continue }
                     self.lastStall = ProcessInfo.processInfo.systemUptime
                     guard action == .recover else {
-                        self.stopAfterFailure("オンライン再生が進まないため停止しました。通信を確認して再生し直してください。"); return
+                        self.stopAfterFailure(self.stationFailure ?? "オンライン再生が進まないため停止しました。通信を確認して再生し直してください。"); return
                     }
                     let position = max(0, item.currentTime().seconds)
                     self.recoveryAttempts += 1

@@ -20,6 +20,8 @@ struct Song: Identifiable, Codable, Equatable {
     var detectedIntroSeconds: Double? = nil
     /// On air when it was found. Its sound has no end and cannot be saved.
     var live: Bool? = nil
+    /// The podcast, channel or radio station it belongs to. The player opens its page from here.
+    var show: FollowSource? = nil
 
     var isLive: Bool { live == true }
     var hasYouTubeSource: Bool { id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil }

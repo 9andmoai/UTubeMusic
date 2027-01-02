@@ -306,6 +306,14 @@ def follow_item(value, kind):
             "thumbnail": thumbnail(value)}
 
 
+def channel_icon(api, ident):
+    """The round picture of a channel. ytmusicapi reads only its wide banner."""
+    page = trimmed(api, "header(musicVisualHeaderRenderer.foregroundThumbnail,musicImmersiveHeaderRenderer.title)",
+                   lambda: api._send_request("browse", {"browseId": ident}))
+    header = (page.get("header") or {}).get("musicVisualHeaderRenderer") or {}
+    return thumbnail(((header.get("foregroundThumbnail") or {}).get("musicThumbnailRenderer") or {}).get("thumbnail") or {})
+
+
 def episodes(rows, publisher, art):
     seen = set()
     result = []
@@ -316,8 +324,8 @@ def episodes(rows, publisher, art):
         seen.add(ident)
         length = row.get("duration") or ""
         seconds = 0
-        for unit, factor in (("hr", 3600), ("min", 60), ("sec", 1)):
-            if match := re.search(r"(\d+) " + unit, length):
+        for unit, factor in (("hr|時間", 3600), ("min|分", 60), ("sec|秒", 1)):
+            if match := re.search(rf"(\d+)\s*(?:{unit})", length):
                 seconds += int(match[1]) * factor
         if re.fullmatch(r"\d+(?::\d{2}){1,2}", length):
             seconds = sum(int(part) * 60 ** i for i, part in enumerate(reversed(length.split(":"))))
@@ -342,7 +350,7 @@ def follow_feed(api, kind, ident):
         return {"ok": True, "follow": source, "items": list(releases.values()), "songs": tracks}
     if kind == "publisher":
         data = api.get_channel(ident)
-        source = follow_item({**data, "id": ident}, kind)
+        source = {**follow_item({**data, "id": ident}, kind), "thumbnail": channel_icon(api, ident)}
         shows = [entry for raw in (data.get("podcasts") or {}).get("results", []) if (entry := follow_item(raw, "podcast"))]
         rows = (data.get("episodes") or {}).get("results", [])
         publisher = data["title"]
@@ -356,7 +364,7 @@ def follow_feed(api, kind, ident):
         rows = data.get("episodes", [])
         shows = []
     return {"ok": True, "follow": source, "publisher": parent, "follows": shows,
-            "songs": episodes(rows[:50], publisher, thumbnail(data))}
+            "songs": episodes(rows[:50], publisher, source["thumbnail"])}
 
 
 def dispatch(request):
@@ -365,7 +373,9 @@ def dispatch(request):
         op = request["op"]
         # The pinned parser currently misses filtered search shelves in Japanese.
         # Keep home headings Japanese; English metadata parsing preserves song titles.
-        api = connect(session, 5 if op == "lyrics" else 20, language="ja" if op == "home" else "en", location="JP")
+        # The titles of talks are translated unless they are asked for in Japanese.
+        japanese = op == "home" or op == "follow_feed" and request.get("kind") in ("podcast", "publisher")
+        api = connect(session, 5 if op == "lyrics" else 20, language="ja" if japanese else "en", location="JP")
         try:
             return respond(api, session, request)
         except (OSError, ValueError):
@@ -394,12 +404,13 @@ def respond(api, session, request):
         if kind not in ("podcast", "publisher", "artist"):
             raise ValueError("フォロー先を確認してください。")
         return follow_feed(api, kind, request.get("id", ""))
-    if op == "podcast_cover":
-        ident = request.get("id", "")
-        if not follow_item({"id": ident, "name": "source"}, "podcast"):
+    if op == "follow_cover":
+        ident, kind = request.get("id", ""), request.get("kind")
+        if kind not in ("podcast", "publisher", "channel"):
+            raise ValueError("フォロー先を確認してください。")
+        if not follow_item({"id": ident, "name": "source"}, "podcast" if kind == "podcast" else "publisher"):
             raise ValueError("番組IDを確認してください。")
-        data = api.get_podcast(ident, limit=1)
-        return {"ok": True, "cover": thumbnail(data)}
+        return {"ok": True, "cover": thumbnail(api.get_podcast(ident, limit=1)) if kind == "podcast" else channel_icon(api, ident)}
     if op == "cover":
         ident = collection_ref(request.get("id", ""))
         data = api.get_album(ident) if ident.startswith("MPRE") else api.get_playlist(ident, limit=1)

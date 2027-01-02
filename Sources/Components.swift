@@ -72,6 +72,8 @@ struct SongArtwork: View {
         Group {
             if let url = library.file(song?.artworkName), let image = SavedArtwork.image(url) {
                 Image(uiImage: image).resizable().scaledToFill()
+            } else if let show = song?.show, show.isStation {
+                StationArtwork(source: show, size: size)
             } else if let thumbnail = song?.thumbnail, let url = URL(string: thumbnail) {
                 ArtworkImage(url: url, size: size) { placeholder }
             } else { placeholder }

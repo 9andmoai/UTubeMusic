@@ -329,7 +329,63 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(queries[0], "ytsearch21:News 音楽"); self.assertEqual(queries[1], "ytsearch21:News")
         self.assertEqual(queries[2], "https://www.youtube.com/results?search_query=News&sp=EgJAAQ%3D%3D")
         self.assertEqual(link["songs"][0]["live"], True)
-        self.assertFalse(refused["ok"]); self.assertIn("トーク", refused["error"])
+        self.assertFalse(refused["ok"]); self.assertIn("ラジオ", refused["error"])
+
+    def test_only_the_radio_tab_learns_the_channel_and_asks_in_japanese(self):
+        row, languages = {"id": "bbbbbbbbbbb", "title": "Talk", "duration": 60, "channel": "Station", "channel_id": "UC" + "a" * 22,
+                          "thumbnails": [{"url": "https://i.ytimg.com/vi/bbbbbbbbbbb/hq720.jpg", "width": 720, "height": 720}]}, []
+        class FakeYDL:
+            def __init__(self, options): languages.append(options.get("extractor_args", {}).get("youtube"))
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def get_info_extractor(self, name): return types.SimpleNamespace(_download_json=None)
+            def extract_info(self, query, download=False): return {"_type": "playlist", "entries": [row]}
+        with patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem")}):
+            music, talk = (json.loads(engine.dispatch(json.dumps({"op": "search", "query": "News", **values})))["songs"][0] for values in ({}, {"scope": "talk"}))
+        self.assertNotIn("show", music)
+        self.assertEqual(talk["show"], {"id": "UC" + "a" * 22, "kind": "channel", "title": "Station", "subtitle": "", "thumbnail": None})
+        self.assertEqual(languages, [None, {"lang": ["ja"]}])
+        self.assertIsNone(engine.channel({"channel_id": "UC1", "channel": "Station"}))
+
+    def test_channel_lists_broadcasts_first_and_then_the_newest_recordings(self):
+        ident, pages = "UC" + "a" * 22, []
+        icon, banner = "https://yt3.googleusercontent.com/icon=s900", "https://yt3.googleusercontent.com/banner=w1060"
+        tabs = {"streams": [{"id": "live0000001", "title": "On air", "live_status": "is_live", "timestamp": 9}, {"id": "later000001", "title": "Later", "live_status": "is_upcoming"},
+                            {"id": "old00000001", "title": "Last week", "duration": 60, "timestamp": 1}],
+                "videos": [{"id": "new00000001", "title": "Today", "duration": 30, "timestamp": 5}, {"id": "old00000001", "title": "Last week", "duration": 60, "timestamp": 1},
+                           {"id": "members0001", "title": "No length", "timestamp": 6}]}
+        class FakeYDL:
+            def __init__(self, options): pass
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def get_info_extractor(self, name): return types.SimpleNamespace(extract_relative_time=lambda text: text)
+            def extract_info(self, url, download=False):
+                pages.append(url)
+                tab = url.rsplit("/", 1)[1]
+                if tab not in tabs: raise RuntimeError("This channel does not have a tab")
+                return {"channel": "Station", "entries": tabs[tab], "thumbnails": [{"url": banner, "width": 1060, "height": 175}, {"url": icon, "width": 900, "height": 900}]}
+        def ask(): return json.loads(engine.dispatch(json.dumps({"op": "follow_feed", "kind": "channel", "id": ident})))
+        with patch.dict(sys.modules, {"yt_dlp": types.SimpleNamespace(YoutubeDL=FakeYDL), "certifi": types.SimpleNamespace(where=lambda: "ca.pem")}):
+            both = ask()
+            del tabs["streams"]
+            recorded = ask()
+            del tabs["videos"]
+            nothing = ask()
+        self.assertEqual(pages[0], f"https://www.youtube.com/channel/{ident}/streams")
+        self.assertEqual([(s["id"], s.get("live")) for s in both["songs"]], [("live0000001", True), ("new00000001", None), ("old00000001", None)])
+        self.assertEqual(both["songs"][0]["artist"], "Station")
+        self.assertEqual(both["follow"], {"id": ident, "kind": "channel", "title": "Station", "subtitle": "", "thumbnail": icon})
+        self.assertEqual([s["id"] for s in recorded["songs"]], ["new00000001", "old00000001"])
+        self.assertFalse(nothing["ok"])
+        with self.assertRaises(ValueError): engine.channel_feed({}, "https://evil.example/")
+
+    def test_japanese_ages_are_understood(self):
+        extractor = types.SimpleNamespace(extract_relative_time=lambda text: text)
+        engine.read_japanese_ages(types.SimpleNamespace(get_info_extractor=lambda name: extractor))
+        read = {"3 日前": "3 day ago", "11 か月前 に配信済み": "11 month ago に配信済み", "2 時間前": "2 hour ago", "5 分前": "5 minute ago",
+                "1 週間前": "1 week ago", "4 年前": "4 year ago", "3 days ago": "3 days ago"}
+        for text, expected in read.items():
+            with self.subTest(text=text): self.assertEqual(extractor.extract_relative_time(text), expected)
 
     def test_prefers_music_metadata(self):
         song = engine.song({"id": ID, "title": "Uploaded title", "track": "Song title", "artist": "Artist", "uploader": "Channel", "duration": None})

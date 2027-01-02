@@ -3,12 +3,15 @@ import SwiftUI
 struct SearchSuggestions: View {
     let query: String
     let select: (String) -> Void
+    private let searchRadio: ((String) -> Void)?
     private let request: ([String: String]) async throws -> EngineResponse
     @State private var values: [String] = []
     @State private var loading = false
-    init(query: String, request: @escaping ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) }, select: @escaping (String) -> Void) {
-        self.query = query; self.request = request; self.select = select
+    init(query: String, request: @escaping ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) },
+         searchRadio: ((String) -> Void)? = nil, select: @escaping (String) -> Void) {
+        self.query = query; self.request = request; self.searchRadio = searchRadio; self.select = select
     }
+    private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(values, id: \.self) { value in
@@ -30,6 +33,18 @@ struct SearchSuggestions: View {
             else if values.isEmpty {
                 Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "曲名やアーティストを入力してください" : "キーボードの検索ボタンでも検索できます")
                     .font(.caption).foregroundStyle(Palette.secondary).padding(.vertical, 16)
+            }
+            // The way from the music to the radio tab. It asks for nothing until it is chosen.
+            if let searchRadio, !loading, !words.isEmpty, !words.contains("://") {
+                Button { searchRadio(words) } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "radio").foregroundStyle(Palette.secondary).frame(width: 22)
+                        Text("「\(words)」をラジオで探す").font(.subheadline).multilineTextAlignment(.leading).lineLimit(2)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(Palette.secondary)
+                    }.padding(.horizontal, 12).padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("search-in-radio")
             }
         }.foregroundStyle(Palette.text)
             .task(id: query) {

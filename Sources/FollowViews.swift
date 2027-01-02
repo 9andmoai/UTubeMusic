@@ -6,13 +6,37 @@ struct FollowSource: Identifiable, Codable, Equatable {
     let title: String
     let subtitle: String
     var thumbnail: String?
+    /// A radio station's sound and its own website.
+    var stream: String? = nil
+    var homepage: String? = nil
 
+    var isStation: Bool { kind == "station" }
+    /// Channels have round pictures, podcasts and stations square ones.
+    var isRound: Bool { ["artist", "publisher", "channel"].contains(kind) }
     var label: String {
         switch kind {
         case "artist": return "アーティスト"
         case "publisher": return "配信元"
+        case "channel": return "チャンネル"
+        case "station": return "ラジオ局"
         default: return "ポッドキャスト"
         }
+    }
+    var detail: String {
+        if subtitle.isEmpty { return label }
+        return isStation ? label + " · " + subtitle : subtitle
+    }
+    var symbol: String {
+        switch kind {
+        case "station": return "radio"
+        case "podcast": return "dot.radiowaves.left.and.right"
+        default: return "person.crop.circle"
+        }
+    }
+    /// Up to 0.6 a publisher was kept with its wide banner. Cut to a square, that shows nobody.
+    var hasBanner: Bool {
+        guard isRound, let size = thumbnail?.firstMatch(of: #/=w(\d+)-h(\d+)/#) else { return false }
+        return size.output.1 != size.output.2
     }
 }
 
@@ -56,32 +80,44 @@ private struct FollowArtwork: View {
     let source: FollowSource
     let size: CGFloat
     var body: some View {
-        if source.kind == "podcast" {
-            PodcastArtwork(source: source, size: size)
-        } else {
-            PlaylistArtwork(name: source.title, size: size, cover: source.thumbnail)
-                .clipShape(RoundedRectangle(cornerRadius: source.kind == "artist" ? size / 2 : 8))
-        }
+        Group {
+            switch source.kind {
+            case "artist": PlaylistArtwork(name: source.title, size: size, cover: source.thumbnail)
+            case "station": StationArtwork(source: source, size: size)
+            default: FoundArtwork(source: source, size: size)
+            }
+        }.clipShape(RoundedRectangle(cornerRadius: source.isRound ? size / 2 : 8))
     }
 }
 
 /// Covers side by side, like the shelves of the home tab.
 struct FollowShelf: View {
     let sources: [FollowSource]
+    /// A station has nothing to choose from, so it plays at once.
+    let play: (FollowSource) -> Void
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 16) {
                 ForEach(sources) { source in
-                    NavigationLink { FollowDetailView(source: source) } label: {
-                        VStack(alignment: .leading, spacing: 9) {
-                            FollowArtwork(source: source, size: 146)
-                            Text(source.title).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
-                            Text(source.subtitle.isEmpty ? source.label : source.subtitle).font(.caption).foregroundStyle(Palette.secondary).lineLimit(1)
-                        }.frame(width: 146, alignment: .leading).foregroundStyle(Palette.text).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    if source.isStation {
+                        Button { play(source) } label: { cover(source) }.buttonStyle(.plain)
+                            .accessibilityLabel(source.title + "、ラジオ局を再生")
+                    } else {
+                        NavigationLink { FollowDetailView(source: source) } label: { cover(source) }.buttonStyle(.plain)
+                    }
                 }
             }
         }
+    }
+    private func cover(_ source: FollowSource) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            FollowArtwork(source: source, size: 146)
+            Text(source.title).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+            HStack(spacing: 6) {
+                if source.isStation { LiveBadge() }
+                Text(source.detail).font(.caption).foregroundStyle(Palette.secondary).lineLimit(1)
+            }
+        }.frame(width: 146, alignment: .leading).foregroundStyle(Palette.text).contentShape(Rectangle())
     }
 }
 
@@ -95,7 +131,7 @@ struct FollowLink: View {
                 FollowArtwork(source: source, size: size)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(source.title).font(.headline)
-                    Text(source.subtitle.isEmpty ? source.label : source.subtitle).font(.caption).foregroundStyle(Palette.secondary)
+                    Text(source.detail).font(.caption).foregroundStyle(Palette.secondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(Palette.secondary)
@@ -104,11 +140,15 @@ struct FollowLink: View {
     }
 }
 
-private struct PodcastArtwork: View {
+/// The real cover of a podcast, or the real picture of a channel. Asks for it when it is not known or has moved.
+private struct FoundArtwork: View {
     let source: FollowSource
     let size: CGFloat
+    /// False while the page that shows it is loading, which brings the picture along.
+    var asks = true
     @EnvironmentObject private var library: LibraryStore
     @State private var image: UIImage?
+    @State private var shown: String?
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
@@ -120,20 +160,21 @@ private struct PodcastArtwork: View {
             }
         }
         .frame(width: size, height: size)
-        .clipped().clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipped().clipShape(RoundedRectangle(cornerRadius: source.isRound ? size / 2 : 8))
         .accessibilityHidden(true)
-        .task(id: source.thumbnail ?? source.id) {
+        .task(id: (source.thumbnail ?? source.id) + (asks ? "" : " waits")) {
+            if image != nil, shown == source.thumbnail { return } // The same picture must not blink.
             image = nil
-            if let current = source.thumbnail, let original = await loadImage(current) {
-                if !Task.isCancelled { image = original }
+            if let current = source.thumbnail, !source.hasBanner, let original = await loadImage(current) {
+                if !Task.isCancelled { image = original; shown = current }
                 return
             }
-            guard !Task.isCancelled,
-                  let response = try? await PythonService.shared.request(["op": "podcast_cover", "id": source.id]),
+            guard asks, !Task.isCancelled,
+                  let response = try? await PythonService.shared.request(["op": "follow_cover", "id": source.id, "kind": source.kind]),
                   let url = response.cover, url != source.thumbnail,
                   let replacement = await loadImage(url), !Task.isCancelled else { return }
-            image = replacement
-            library.updatePodcastCover(url, id: source.id)
+            image = replacement; shown = url
+            library.updateFollowCover(url, id: source.id)
         }
     }
 
@@ -145,6 +186,7 @@ private struct PodcastArtwork: View {
 
 struct FollowDetailView: View {
     let source: FollowSource
+    var request: ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) }
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: PlayerStore
     @State private var feed: EngineResponse?
@@ -161,9 +203,11 @@ struct FollowDetailView: View {
 
     private var displayed: FollowSource { feed?.follow ?? source }
     private var isArtist: Bool { source.kind == "artist" }
+    private var onAir: [Song] { (feed?.songs ?? []).filter { $0.live == true }.map(\.song) }
+    private var playsHere: Bool { player.current?.id == source.id && player.playbackButtonSymbol == "pause.fill" }
     private var followed: Bool { library.follows.contains { $0.id == source.id } }
     private var tracks: [Song] {
-        let songs = (feed?.songs ?? []).map(\.song)
+        let songs = (feed?.songs ?? []).filter { $0.live != true }.map(\.song)
         return isArtist || order == .newest ? songs : Array(songs.reversed())
     }
 
@@ -171,10 +215,10 @@ struct FollowDetailView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 Group {
-                    if displayed.kind == "podcast" {
-                        PodcastArtwork(source: displayed, size: 170)
-                    } else {
-                        PlaylistArtwork(name: displayed.title, size: 170, cover: displayed.thumbnail)
+                    switch displayed.kind {
+                    case "artist": PlaylistArtwork(name: displayed.title, size: 170, cover: displayed.thumbnail)
+                    case "station": StationArtwork(source: displayed, size: 170).clipShape(RoundedRectangle(cornerRadius: 8))
+                    default: FoundArtwork(source: displayed, size: 170, asks: feed != nil || error != nil)
                     }
                 }.frame(maxWidth: .infinity)
                 HStack(spacing: 12) {
@@ -191,11 +235,16 @@ struct FollowDetailView: View {
                 }
                 if let publisher = feed?.publisher { FollowLink(source: publisher) }
                 HStack {
-                    Text(displayed.label).foregroundStyle(Palette.secondary)
+                    Text(displayed.isStation ? displayed.detail : displayed.label).foregroundStyle(Palette.secondary)
                     Spacer()
                     TextActionButton(followed ? "フォロー解除" : "フォローする") {
                         do { try library.toggleFollow(displayed) }
                         catch { library.message = error.localizedDescription }
+                    }
+                }
+                if let station = source.broadcast {
+                    PrimaryButton(title: playsHere ? "一時停止" : "聴く", symbol: playsHere ? "pause.fill" : "play.fill") {
+                        if player.current?.id == station.id { player.toggle() } else { play(station) }
                     }
                 }
                 if loading { ProgressView("更新中…").tint(Palette.accent) }
@@ -212,6 +261,12 @@ struct FollowDetailView: View {
                 }
                 if let releases = feed?.items, !releases.isEmpty {
                     CatalogShelf(title: "公開リリース", items: releases)
+                }
+                if !onAir.isEmpty {
+                    Text("配信中").font(.headline)
+                    ForEach(onAir) { song in
+                        SongRow(song: song, actionLabel: song.title + "、ライブ配信を再生") { play(song) } more: { songMenu = song }
+                    }
                 }
                 if !isArtist, let first = tracks.first {
                     Picker("再生順", selection: $order) {
@@ -233,11 +288,15 @@ struct FollowDetailView: View {
         .foregroundStyle(Palette.text)
         .background(Palette.background)
         .toolbar(.visible, for: .navigationBar)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { IconButton(symbol: "arrow.clockwise", label: "更新") { Task { await refresh(again: true) } }.disabled(loading) } }
+        .toolbar {
+            if !source.isStation {
+                ToolbarItem(placement: .topBarTrailing) { IconButton(symbol: "arrow.clockwise", label: "更新") { Task { await refresh(again: true) } }.disabled(loading) }
+            }
+        }
         .task { await refresh() }
         .refreshable { await refresh(again: true) }
         .sheet(item: $songMenu) { song in
-            SongActionsSheet(song: song, playFromContext: { play(song) }, kind: isArtist ? .music : .podcast)
+            SongActionsSheet(song: song, playFromContext: { play(song) }, kind: isArtist ? .music : .podcast, opensShow: false)
         }
         .appFeedback()
     }
@@ -276,22 +335,73 @@ struct FollowDetailView: View {
     }
 
     private func play(_ song: Song) {
-        player.start(tracks, at: song, source: isArtist ? .collection(displayed.title) : .podcast(displayed.title))
+        guard !isArtist else { player.start(tracks, at: song, source: .collection(displayed.title)); return }
+        // The player leads back to this page. A broadcast has no end, so nothing would ever follow it.
+        let list = (song.isLive ? [song] : tracks).map { song -> Song in
+            var song = song
+            song.show = displayed
+            return song
+        }
+        player.start(list, at: song, source: .podcast(displayed.title))
     }
 
     /// again: replace what was read a few minutes ago.
     private func refresh(again: Bool = false) async {
-        guard !loading else { return }
+        guard !loading, !source.isStation else { return } // Everything about a station is known.
         loading = true; error = nil
         defer { loading = false }
         do {
             var values = ["op": "follow_feed", "id": source.id, "kind": source.kind]
             if again { values["refresh"] = "1" }
-            let response = try await PythonService.shared.request(values)
+            let response = try await request(values)
             try Task.checkCancellation()
             feed = response
+            if let picture = response.follow?.thumbnail { library.updateFollowCover(picture, id: source.id) }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
+    }
+}
+
+/// The page of what is playing, opened from the player.
+struct FollowPage: View {
+    let source: FollowSource
+    var request: ([String: String]) async throws -> EngineResponse = { try await PythonService.shared.request($0) }
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            FollowDetailView(source: source, request: request).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .topBarLeading) { Button("閉じる") { dismiss() } } }
+        }.tint(Palette.text).presentationDragIndicator(.visible)
+    }
+}
+
+/// Stations below each other. A tap plays one, and its menu leads to its page.
+struct StationList: View {
+    let stations: [FollowSource]
+    @EnvironmentObject private var player: PlayerStore
+    @State private var menu: Song?
+    var body: some View {
+        LazyVStack(spacing: 4) {
+            ForEach(stations) { station in
+                if let song = station.broadcast {
+                    SongRow(song: song, actionLabel: station.title + "、ラジオ局を再生") { play(song) } more: { menu = song }
+                }
+            }
+        }.sheet(item: $menu) { song in SongActionsSheet(song: song, playFromContext: { play(song) }, kind: .podcast) }
+    }
+    private func play(_ song: Song) { player.start([song], at: song, source: .podcast(song.title)) }
+}
+
+struct StationGroupView: View {
+    let group: StationGroup
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(group.title).font(.title.bold())
+                StationList(stations: group.stations)
+            }.padding(20)
+        }.foregroundStyle(Palette.text).background(Palette.background)
+            .toolbar(.visible, for: .navigationBar).navigationBarTitleDisplayMode(.inline).appFeedback()
     }
 }

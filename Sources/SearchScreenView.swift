@@ -20,6 +20,7 @@ struct SearchScreenView: View {
     var initialKind = "songs"
     let token: UUID
     let openDownloads: () -> Void
+    let searchRadio: (String) -> Void
     @ObservedObject var state: SearchScreenState
     @FocusState private var searchFocused: Bool
     private var searchesFollows: Bool { state.kind == "artist" }
@@ -75,7 +76,7 @@ struct SearchScreenView: View {
                             } else if state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !state.history.items.isEmpty {
                                 SearchHistoryList(history: state.history) { state.query = $0; submit() }
                             } else {
-                                SearchSuggestions(query: state.query, request: state.suggestionRequest) { state.query = $0; submit() }
+                                SearchSuggestions(query: state.query, request: state.suggestionRequest, searchRadio: searchRadio) { state.query = $0; submit() }
                             }
                         } else if state.submitted.isEmpty && searchesFollows {
                             EmptyPanel(symbol: "music.mic", title: queryHint + "で探す", detail: "フォローした項目はライブラリから開けます。")

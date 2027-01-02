@@ -197,6 +197,7 @@ final class ScreenCaptureTests: XCTestCase {
         let (library, player, music, song) = try await talkingPlayer()
         defer { player.pause() }
         try library.toggleFollow(FollowSource(id: "MPSPPLpreview", kind: "publisher", title: "朝の歴史ラジオ", subtitle: "画面確認用", thumbnail: nil))
+        try library.toggleFollow(FollowSource(id: "preview-station", kind: "station", title: "みなと町FM", subtitle: "画面確認用", thumbnail: nil, stream: "https://radio.example/live"))
         let state = TalkScreenState(search: SongSearchStore { _ in throw AppFailure("Opening the tab must not search") })
         var frames: [String: CGRect] = [:]
         try await render(RootView(initialTab: 3, talkState: state).environmentObject(library).environmentObject(player).environmentObject(music)
@@ -218,7 +219,7 @@ final class ScreenCaptureTests: XCTestCase {
         let (library, player, music, _) = try await talkingPlayer()
         defer { player.pause() }
         let response = try JSONDecoder().decode(EngineResponse.self, from: Data(#"{"ok":true,"songs":[{"id":"live0000002","title":"駅伝を一緒に応援するライブ","artist":"画面確認用スポーツ","duration":0,"live":true},{"id":"talk0000002","title":"監督が語る、チーム作りの10年","artist":"画面確認用インタビュー","duration":4210},{"id":"talk0000003","title":"名作落語を聴く夜","artist":"画面確認用寄席","duration":9726}]}"#.utf8))
-        let state = TalkScreenState(search: SongSearchStore { _ in response }, history: SearchHistory(key: "talk-capture"))
+        let state = TalkScreenState(search: SongSearchStore { _ in response }, history: SearchHistory(key: "talk-capture"), findStations: { _ in [] })
         state.submit("駅伝", remember: false)
         try await render(RootView(initialTab: 3, talkState: state).environmentObject(library).environmentObject(player).environmentObject(music), name: "native-results-talk")
         XCTAssertEqual(state.search.results.count, 3)
@@ -231,8 +232,113 @@ final class ScreenCaptureTests: XCTestCase {
     func testCapturePodcastPlayer() async throws {
         let (library, player, music, song) = try playableLibrary()
         defer { player.pause() }
-        player.start([song], at: song, source: .podcast("画面確認用の番組"))
+        var episode = song
+        episode.show = FollowSource(id: "MPSPPLpreview", kind: "podcast", title: "画面確認用の番組", subtitle: "", thumbnail: nil)
+        player.start([episode], at: episode, source: .podcast("画面確認用の番組"))
+        XCTAssertNotNil(player.current?.show)
         try await render(NowPlayingView().environmentObject(library).environmentObject(player).environmentObject(music), name: "native-podcast")
+    }
+    // MARK: Radio, with real stations and channels, because their pictures are part of the design
+
+    private func feeds() throws -> [String: EngineResponse] {
+        let source = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "radio-fixtures", withExtension: "json"))
+        return try JSONDecoder().decode([String: EngineResponse].self, from: Data(contentsOf: source))
+    }
+    private func station(_ title: String) throws -> FollowSource {
+        try XCTUnwrap(StationGroup.all.flatMap(\.stations).first { $0.title == title })
+    }
+    /// The pictures come from the internet. Read them first, so that the screen has them at once.
+    private func readPictures(_ sources: [FollowSource], of songs: [Song] = []) async {
+        let addresses = (sources.filter { !$0.isStation }.map(\.thumbnail) + songs.map(\.thumbnail)).compactMap { $0.flatMap(URL.init(string:)) }
+        await withTaskGroup(of: Void.self) { group in
+            for source in sources where source.isStation { group.addTask { _ = await StationLogos.shared.image(for: source) } }
+            for address in addresses { group.addTask { _ = await ArtworkCache.shared.data(for: address) } }
+        }
+    }
+    private func listeningPlayer(_ station: FollowSource) async throws -> (LibraryStore, PlayerStore, MusicService) {
+        let (library, old, music, song) = try playableLibrary()
+        old.pause()
+        let keys = ["continuedEpisodes", "continuedEpisode"]
+        for key in keys { UserDefaults.standard.removeObject(forKey: key) }
+        addTeardownBlock { for key in keys { UserDefaults.standard.removeObject(forKey: key) } }
+        let audio = try XCTUnwrap(library.file(song.fileName))
+        let player = PlayerStore(library: library, introProbe: { _, _ in nil }, request: { _ in throw AppFailure("A station needs no lookup") },
+                                 streamItem: { _, _ in AVPlayerItem(url: audio) }, stationAddress: { _ in nil })
+        player.start([song], at: song)
+        let broadcast = try XCTUnwrap(station.broadcast)
+        player.start([broadcast], at: broadcast, source: .podcast(station.title))
+        let ready = Date().addingTimeInterval(5)
+        while !(player.playing && !player.continuedEpisodes.isEmpty), Date() < ready { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertTrue(player.playing); XCTAssertNotNil(player.parkedMusic)
+        return (library, player, music)
+    }
+    private func followEverything(_ library: LibraryStore) async throws {
+        let feeds = try self.feeds()
+        let sources = [try station("湘南ビーチFM"), try XCTUnwrap(feeds["channel"]?.follow), try XCTUnwrap(feeds["podcast"]?.follow), try station("KEXP")]
+        for source in sources { try library.toggleFollow(source) }
+        await readPictures(sources)
+    }
+    func testCaptureRadioTab() async throws {
+        let (library, player, music) = try await listeningPlayer(try station("湘南ビーチFM"))
+        defer { player.pause() }
+        try await followEverything(library)
+        let state = TalkScreenState(search: SongSearchStore { _ in throw AppFailure("Opening the tab must not search") }, findStations: { _ in throw AppFailure("Opening the tab must not search") })
+        let view = RootView(initialTab: 3, talkState: state).environmentObject(library).environmentObject(player).environmentObject(music)
+        try await render(view, name: "native-radio")
+        try await render(view, name: "native-radio-bottom", scrollToBottom: true)
+    }
+    func testCaptureStationList() async throws {
+        let group = try XCTUnwrap(StationGroup.all.first { $0.id == "local" })
+        let (library, player, music) = try await listeningPlayer(group.stations[1])
+        defer { player.pause() }
+        await readPictures(group.stations)
+        try await render(NavigationStack { StationGroupView(group: group) }.environmentObject(library).environmentObject(player).environmentObject(music), name: "native-stations")
+    }
+    func testCaptureStationPlayerAndItsPage() async throws {
+        let station = try self.station("湘南ビーチFM")
+        let (library, player, music) = try await listeningPlayer(station)
+        defer { player.pause() }
+        await readPictures([station])
+        try await render(NowPlayingView().environmentObject(library).environmentObject(player).environmentObject(music), name: "native-station-player")
+        let page = FollowPage(source: station, request: { _ in throw AppFailure("A station has no list to read") })
+        try await render(page.environmentObject(library).environmentObject(player).environmentObject(music), name: "native-station-page")
+    }
+    func testCaptureChannelAndPodcastPages() async throws {
+        let (library, player, music, _) = try playableLibrary()
+        defer { player.pause() }
+        for (name, feed) in try feeds() {
+            let source = try XCTUnwrap(feed.follow)
+            await readPictures([source], of: (feed.songs ?? []).map(\.song))
+            if name == "channel" { try library.toggleFollow(source) }
+            let page = FollowPage(source: source, request: { values in
+                XCTAssertEqual(values["kind"], source.kind)
+                return feed
+            })
+            try await render(page.environmentObject(library).environmentObject(player).environmentObject(music), name: "native-\(name)-page")
+        }
+    }
+    func testCaptureRadioResults() async throws {
+        let (library, player, music) = try await listeningPlayer(try station("湘南ビーチFM"))
+        defer { player.pause() }
+        let feed = try XCTUnwrap(feeds()["channel"]), stations = StationGroup.matching("ニュース") + (StationGroup.all.first?.stations ?? [])
+        await readPictures(Array(stations.prefix(3)), of: (feed.songs ?? []).map(\.song))
+        let state = TalkScreenState(search: SongSearchStore { _ in try await Task.sleep(nanoseconds: 100_000_000); return feed }, history: SearchHistory(key: "radio-capture"), findStations: { _ in stations })
+        state.submit("ニュース", remember: false)
+        try await render(RootView(initialTab: 3, talkState: state).environmentObject(library).environmentObject(player).environmentObject(music), name: "native-results-radio")
+        XCTAssertFalse(state.stations.isEmpty); XCTAssertFalse(state.search.results.isEmpty)
+    }
+    func testCaptureTheWayFromMusicToRadio() async throws {
+        let (library, player, music, _) = try playableLibrary()
+        defer { player.pause() }
+        let response = try JSONDecoder().decode(EngineResponse.self, from: Data(#"{"ok":true,"suggestions":["安室奈美恵","安室奈美恵 Love Story","安室奈美恵 Hero"]}"#.utf8))
+        let empty = try JSONDecoder().decode(EngineResponse.self, from: Data(#"{"ok":true,"songs":[]}"#.utf8))
+        let state = SearchScreenState(suggestionRequest: { _ in response }, search: SongSearchStore { _ in empty })
+        try await render(RootView(initialTab: 1, searchState: state).environmentObject(library).environmentObject(player).environmentObject(music), name: "native-search-radio", prepare: { window in
+            func fields(_ view: UIView) -> [UITextField] { (view as? UITextField).map { [$0] } ?? view.subviews.flatMap(fields) }
+            XCTAssertTrue(try XCTUnwrap(fields(window).first).becomeFirstResponder())
+            state.query = "安室"
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        })
     }
     func testCaptureSavedSongs() async throws {
         let (library, player, music, _) = try playableLibrary()

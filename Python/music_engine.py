@@ -13,6 +13,11 @@ import urllib.parse
 import visitors
 
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+CHANNEL_ID = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
+# Asked in English, YouTube translates the titles of Japanese broadcasts and talks.
+JAPANESE = {"youtube": {"lang": ["ja"]}}
+AGE_UNITS = {"秒": "second", "分": "minute", "時間": "hour", "日": "day", "週間": "week", "か月": "month", "年": "year"}
+AGE = re.compile(r"(\d+)\s*(" + "|".join(AGE_UNITS) + ")前")
 BOT_CHECK = "YouTubeが、この通信からの自動アクセスを一時的に止めています。しばらく待つか、Wi-Fiとモバイル通信を切り替えて再試行してください。"
 _setup = threading.Lock()
 _swap = threading.Lock()
@@ -129,6 +134,67 @@ def song(info):
             "duration": info.get("duration") or 0, "thumbnail": thumbnail}
 
 
+def channel(info):
+    """Who made it. The listener can open and follow this from the player."""
+    ident, title = str(info.get("channel_id") or ""), info.get("channel") or info.get("uploader")
+    if not CHANNEL_ID.fullmatch(ident) or not title:
+        return None
+    return {"id": ident, "kind": "channel", "title": title, "subtitle": "", "thumbnail": avatar(info)}
+
+
+def with_channel(info):
+    found = channel(info)
+    return {**song(info), "show": found} if found else song(info)
+
+
+def avatar(info):
+    """The round picture of a channel. Its wide banner is in the same list."""
+    square = [t for t in info.get("thumbnails") or [] if t.get("width") and t.get("width") == t.get("height")
+              and re.match(r"https://yt\d\.(?:googleusercontent|ggpht)\.com/", str(t.get("url")))]
+    return max(square, key=lambda t: t["width"])["url"] if square else None
+
+
+def read_japanese_ages(ydl):
+    """yt-dlp understands "3 days ago" in English only. Without an age the two lists cannot be sorted into one."""
+    extractor = ydl.get_info_extractor("YoutubeTab")
+    read = extractor.extract_relative_time
+    extractor.extract_relative_time = lambda text: read(AGE.sub(lambda m: f"{m[1]} {AGE_UNITS[m[2]]} ago", text))
+
+
+def channel_feed(options, ident):
+    """What a channel broadcasts now, and then its newest recordings."""
+    if not CHANNEL_ID.fullmatch(ident):
+        raise ValueError("フォロー先のリンクを確認してください。")
+    options = {**options, "extract_flat": "in_playlist", "playlistend": 30,
+               "extractor_args": {"youtubetab": {"approximate_date": [""]}, **JAPANESE}}
+    source, live, recorded, problem = None, [], [], None
+    for tab in ("streams", "videos"):  # Many channels have only one of them.
+        try:
+            with client(options) as ydl:
+                read_japanese_ages(ydl)
+                page = ydl.extract_info(f"https://www.youtube.com/channel/{ident}/{tab}", download=False)
+        except Exception as error:
+            problem = error
+            continue
+        source = source or channel({**page, "channel_id": ident})
+        for entry in page.get("entries") or []:
+            if not entry or entry.get("live_status") == "is_upcoming":
+                continue
+            try:
+                value = song({**entry, "channel": entry.get("channel") or page.get("channel")})
+            except ValueError:
+                continue
+            if on_air(entry):
+                live.append({**value, "live": True, "duration": 0})
+            elif value["duration"]:  # Without a length it is an announcement or not public.
+                recorded.append((entry.get("timestamp") or 0, value))
+    if source is None:
+        raise problem or ValueError("チャンネルを読み込めませんでした。")
+    recorded.sort(key=lambda pair: pair[0], reverse=True)
+    found = {value["id"]: value for value in live + [value for _, value in recorded]}
+    return {"ok": True, "follow": source, "songs": list(found.values())[:50]}
+
+
 def on_air(info):
     """Search results only carry live_status; a looked-up video also has is_live."""
     return bool(info.get("is_live")) or info.get("live_status") == "is_live"
@@ -202,7 +268,7 @@ def playable(info, selected):
     headers.update(selected.get("http_headers") or {})
     # No account cookies are collected or forwarded by this app.
     headers = {k: str(v) for k, v in headers.items() if k.lower() in ("user-agent", "referer", "origin", "accept", "accept-language")}
-    return {"song": song(info), "url": url, "headers": headers,
+    return {"song": with_channel(info), "url": url, "headers": headers,
             "audio_format_id": selected.get("format_id"),
             "bytes": selected.get("filesize") or 0, "bitrate": selected.get("abr") or 0}
 
@@ -358,7 +424,7 @@ def find_songs(options, query, watch=None):
     if not watch:
         started = time.monotonic()
         try:
-            entries = ask({"extractor_args": {"youtubetab": {"skip": ["webpage"]}}}, trim)
+            entries = ask({"extractor_args": {**options.get("extractor_args", {}), "youtubetab": {"skip": ["webpage"]}}}, trim)
             if entries:
                 return entries
         except Exception:
@@ -370,7 +436,7 @@ def find_songs(options, query, watch=None):
 def dispatch(request_json):
     try:
         request = json.loads(request_json)
-        if request.get("op") in ("home", "catalog_search", "collection", "suggestions", "lyrics", "follow_search", "follow_feed", "cover", "podcast_cover"):
+        if request.get("op") in ("home", "catalog_search", "collection", "suggestions", "lyrics", "follow_search", "follow_cover", "cover") or request.get("op") == "follow_feed" and request.get("kind") != "channel":
             import music_catalog
             return json.dumps(music_catalog.dispatch(request), ensure_ascii=False)
         import certifi
@@ -379,6 +445,8 @@ def dispatch(request_json):
                    "retries": 1, "extractor_retries": 1, "nocheckcertificate": False,
                    "ca_certs": certifi.where()}
         op = request.get("op")
+        if op == "follow_feed":
+            return json.dumps(channel_feed(options, str(request.get("id", ""))), ensure_ascii=False)
         if op == "selftest":
             # Runs in the iOS simulator test host without accessing the network.
             # These imports exercise the packaged native extension loader as well.
@@ -416,6 +484,8 @@ def dispatch(request_json):
                 options["playliststart"] = offset + 1
                 options["playlistend"] = offset + page_size + 1
             scope = request.get("scope")  # Nothing for music, "talk" for any video, "live" for broadcasts on air.
+            if scope:
+                options["extractor_args"] = JAPANESE
             if scope == "live":
                 asked = "https://www.youtube.com/results?" + urllib.parse.urlencode({"search_query": query, "sp": LIVE_ONLY})
             else:
@@ -431,12 +501,12 @@ def dispatch(request_json):
                 live = on_air(entry)
                 if live and not scope:
                     if ident:
-                        raise ValueError("これはライブ配信です。「トーク」タブの検索欄に貼り付けると聴けます。")
+                        raise ValueError("これはライブ配信です。「ラジオ」タブの検索欄に貼り付けると聴けます。")
                     continue
                 if scope == "live" and not live and not ident:
                     continue
                 try:
-                    value = song(entry)
+                    value = with_channel(entry) if scope else song(entry)
                     if live:
                         value.update(live=True, duration=0)
                     if value["id"] not in seen:

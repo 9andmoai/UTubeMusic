@@ -178,6 +178,27 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in result["songs"]], [first["videoId"], second["videoId"]])
         self.assertEqual([s["duration"] for s in result["songs"]], [3723, 609])
 
+    def test_lengths_are_read_in_japanese_too(self):
+        rows = [{"videoId": f"{i:011d}", "title": "Talk", "duration": text} for i, text in enumerate(["1 時間 6 分", "56 分", "45 秒", "1 hr 2 min"])]
+        self.assertEqual([s["duration"] for s in catalog.episodes(rows, "Station", None)], [3960, 3360, 45, 3720])
+
+    def test_channels_show_their_picture_instead_of_the_wide_banner(self):
+        ident, icon = "UC" + "p" * 22, "https://yt3.googleusercontent.com/icon=w544-h544"
+        banner = [{"url": "https://yt3.googleusercontent.com/banner=w1920-h800", "width": 1920, "height": 800}]
+        api = Mock(params="")
+        api.get_channel.return_value = {"title": "Station", "thumbnails": banner, "episodes": {"results": [{"videoId": "00000000001", "title": "New", "duration": "5 min"}]}}
+        api._send_request.return_value = {"header": {"musicVisualHeaderRenderer": {"foregroundThumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": icon, "width": 544, "height": 544}]}}}}}}
+        feed = catalog.follow_feed(api, "publisher", ident)
+        self.assertEqual(feed["follow"]["thumbnail"], icon); self.assertEqual(feed["songs"][0]["thumbnail"], icon)
+        for kind in ("publisher", "channel"):
+            self.assertEqual(catalog.respond(api, None, {"op": "follow_cover", "id": ident, "kind": kind})["cover"], icon)
+        api.get_podcast.return_value = {"title": "News", "thumbnails": [{"url": "https://yt3.googleusercontent.com/cover=w544-h544", "width": 544, "height": 544}]}
+        self.assertIn("/cover", catalog.respond(api, None, {"op": "follow_cover", "id": "MPSPPL12345", "kind": "podcast"})["cover"])
+        for request in ({"id": ident, "kind": "artist"}, {"id": "MPSPPL12345", "kind": "channel"}, {"id": ident, "kind": "podcast"}):
+            with self.subTest(request=request), self.assertRaises(ValueError): catalog.respond(api, None, {"op": "follow_cover", **request})
+        api._send_request.return_value = {}
+        self.assertIsNone(catalog.channel_icon(api, ident))
+
     def test_creator_names_are_read_from_every_shape(self):
         self.assertEqual(catalog.names({"name": "Station", "id": "UC1"}), "Station")
         self.assertEqual(catalog.names([{"name": "A"}, {"name": None}, {"name": "B"}]), "A / B")

@@ -10,9 +10,11 @@ struct EngineSong: Decodable {
     let duration: Double
     let thumbnail: String?
     let live: Bool?
+    let show: FollowSource?
     var song: Song {
         var song = Song(id: id, title: title, artist: artist, duration: duration, thumbnail: thumbnail)
         song.live = live
+        song.show = show
         return song
     }
 }
@@ -104,11 +106,11 @@ final class PythonService {
         let lifetime: TimeInterval
         switch op {
         case "search" where values["scope"] == "live": lifetime = 120 // Broadcasts begin and end all the time.
-        case "suggestions", "search", "catalog_search", "follow_search", "follow_feed", "home", "collection", "cover", "podcast_cover": lifetime = 900
+        case "suggestions", "search", "catalog_search", "follow_search", "follow_feed", "home", "collection", "cover", "follow_cover": lifetime = 900
         case "lyrics": lifetime = 86400
         default: lifetime = 0
         }
-        let skipIfCancelled = ["suggestions", "lyrics", "resolve", "preview", "cover", "podcast_cover"].contains(op)
+        let skipIfCancelled = ["suggestions", "lyrics", "resolve", "preview", "cover", "follow_cover"].contains(op)
         let lane = ["resolve", "preview", "selftest"].contains(op) ? streamWorker : worker
         let job = EngineLane.Job(patience: patience(op)) {
             if lifetime > 0, !refresh, let cached = self.cache.object(forKey: key), cached.expires > self.now() {

@@ -1,0 +1,98 @@
+{
+ "channel": {
+  "ok": true,
+  "follow": {
+   "id": "UCNsidkYpIAQ4QaufptQBPHQ",
+   "kind": "channel",
+   "title": "ウェザーニュース",
+   "subtitle": "",
+   "thumbnail": "https://yt3.googleusercontent.com/ytc/AIdro_kNeaPubjZQxR4AX1K5NOy2yKogU-r4jLx32vCPFQp9Dw=s900-c-k-c0x00ffffff-no-rj"
+  },
+  "publisher": null,
+  "songs": [
+   {
+    "id": "gUJ0io2OW4A",
+    "title": "【ライブ】最新天気ニュース・地震情報 2027年1月2日(土)20:00〜 ／日本海側は引き続き大雪に警戒を　太平洋側も厳しい寒さ",
+    "artist": "ウェザーニュース",
+    "duration": 0,
+    "thumbnail": "https://i.ytimg.com/vi/gUJ0io2OW4A/hq720.jpg",
+    "live": true
+   },
+   {
+    "id": "XaUX5fDmJto",
+    "title": "【ライブ配信終了】最新天気ニュース・地震情報 2027年1月2日(土) ／日本海側は引き続き大雪や吹雪に警戒",
+    "artist": "ウェザーニュース",
+    "duration": 12629,
+    "thumbnail": "https://i.ytimg.com/vi/XaUX5fDmJto/hq720.jpg"
+   },
+   {
+    "id": "IjowrEFag9w",
+    "title": "【１か月予報】真冬の寒さはいつまで？1月後半に気温が急上昇？",
+    "artist": "ウェザーニュース",
+    "duration": 300,
+    "thumbnail": "https://i.ytimg.com/vi/IjowrEFag9w/hq720.jpg"
+   },
+   {
+    "id": "mMczSxAGur4",
+    "title": "【新春】雑煮雑談 〜もう正月休みが終わっちゃうよSP〜 2027年1月2日 17:00",
+    "artist": "ウェザーニュース",
+    "duration": 5260,
+    "thumbnail": "https://i.ytimg.com/vi/mMczSxAGur4/hq720.jpg"
+   },
+   {
+    "id": "NXbzJXvknPQ",
+    "title": "【ライブ配信終了】最新天気ニュース・地震情報 2027年1月2日(土)／日本海側は引き続き大雪や吹雪に警戒",
+    "artist": "ウェザーニュース",
+    "duration": 12601,
+    "thumbnail": "https://i.ytimg.com/vi/NXbzJXvknPQ/hq720.jpg"
+   }
+  ]
+ },
+ "podcast": {
+  "ok": true,
+  "follow": {
+   "id": "MPSPPLIjh6KwR4APmUbwLy1ru-HmfDnPlnW9Os",
+   "kind": "podcast",
+   "title": "COTEN RADIOショート(ヤンヤン編)",
+   "subtitle": "歴史を面白く学ぶコテンラジオ_COTEN RADIO",
+   "thumbnail": "https://yt3.googleusercontent.com/ytc/AIdro_lZOl-az7lBoUD5bNuuJHxffgbxAuSyEUmbsTzpdtoYD0w=w544-c-h544-k-c0x00ffffff-no-l90-rj"
+  },
+  "publisher": {
+   "id": "UCr5zQB5J5DJqZfar_WyWFAw",
+   "kind": "publisher",
+   "title": "歴史を面白く学ぶコテンラジオ_COTEN RADIO",
+   "subtitle": "",
+   "thumbnail": "https://yt3.googleusercontent.com/ytc/AIdro_lZOl-az7lBoUD5bNuuJHxffgbxAuSyEUmbsTzpdtoYD0w=w544-c-h544-k-c0x00ffffff-no-l90-rj"
+  },
+  "songs": [
+   {
+    "id": "ce8afcjT_Mc",
+    "title": "最後に笑うのは誰だ！ギロチンの刃先が指し示す革命の代償【68-4 COTEN RADIOショート フランス革命と陰謀論編4】",
+    "artist": "歴史を面白く学ぶコテンラジオ_COTEN RADIO",
+    "duration": 3960,
+    "thumbnail": "https://i.ytimg.com/vi/ce8afcjT_Mc/hq720.jpg"
+   },
+   {
+    "id": "_gWhlruZfZE",
+    "title": "レッテルはこうして生まれる！革命が「敵」を必要とした理由【68-3 COTEN RADIOショート フランス革命と陰謀論編3】",
+    "artist": "歴史を面白く学ぶコテンラジオ_COTEN RADIO",
+    "duration": 3360,
+    "thumbnail": "https://i.ytimg.com/vi/_gWhlruZfZE/hq720.jpg"
+   },
+   {
+    "id": "2uTLe1Pd-GQ",
+    "title": "あれにもこれにも裏がある？陰謀論が生まれる人間の思考回路【68-2 COTEN RADIOショート フランス革命と陰謀論編2】",
+    "artist": "歴史を面白く学ぶコテンラジオ_COTEN RADIO",
+    "duration": 2700,
+    "thumbnail": "https://i.ytimg.com/vi/2uTLe1Pd-GQ/hq720.jpg"
+   },
+   {
+    "id": "HEL0HPTMaS0",
+    "title": "疑心暗鬼！フランス革命と陰謀論 〜噂が国を動かす瞬間〜【68-1 COTEN RADIOショート フランス革命と陰謀論編1】",
+    "artist": "歴史を面白く学ぶコテンラジオ_COTEN RADIO",
+    "duration": 2340,
+    "thumbnail": "https://i.ytimg.com/vi/HEL0HPTMaS0/hq720.jpg"
+   }
+  ]
+ }
+}

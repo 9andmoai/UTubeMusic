@@ -151,6 +151,8 @@ struct SongActionsSheet: View {
     let song: Song
     var playFromContext: (() -> Void)? = nil
     var kind: WatchMediaKind = .music
+    /// False on the page of the show itself.
+    var opensShow = true
     @EnvironmentObject private var music: MusicService
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: PlayerStore
@@ -178,6 +180,13 @@ struct SongActionsSheet: View {
                         }
                     } else {
                         Button { showSave = true } label: { Label("ライブラリ・プレイリストに追加", systemImage: "plus.circle") }
+                    }
+                }
+                if opensShow, kind == .podcast, let show = song.show {
+                    Section {
+                        NavigationLink { FollowDetailView(source: show) } label: {
+                            Label(show.label + "のページを開く", systemImage: show.symbol)
+                        }.accessibilityIdentifier("open-show")
                     }
                 }
                 if !song.isLive { // A broadcast has no end, so it cannot be saved.

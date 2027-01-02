@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Talks, broadcasts and podcasts live here, apart from the music.
+/// Radio stations, broadcasts, talks and podcasts live here, apart from the music.
 @MainActor
 final class TalkScreenState: ObservableObject {
     @Published var query = ""
@@ -8,9 +8,15 @@ final class TalkScreenState: ObservableObject {
     @Published private(set) var kind = "talk"
     @Published private(set) var generation = UUID()
     private var requestedGeneration: UUID?
+    @Published private(set) var stations: [FollowSource] = []
+    @Published private(set) var findingStations = false
+    @Published private(set) var stationError: String?
+    private let findStations: (String) async throws -> [FollowSource]
     let search: SongSearchStore
     let history: SearchHistory
-    init(search: SongSearchStore? = nil, history: SearchHistory? = nil) {
+    init(search: SongSearchStore? = nil, history: SearchHistory? = nil,
+         findStations: @escaping (String) async throws -> [FollowSource] = { try await RadioDirectory.shared.search($0) }) {
+        self.findStations = findStations
         self.search = search ?? SongSearchStore()
         self.history = history ?? SearchHistory(key: "recentTalkSearches")
     }
@@ -26,7 +32,34 @@ final class TalkScreenState: ObservableObject {
     func load() async {
         guard requestedGeneration != generation else { return }
         requestedGeneration = generation
-        if kind != "podcast" { await search.search(submitted, scope: kind) }
+        stations = []; stationError = nil; findingStations = false
+        switch kind {
+        case "podcast": break // FollowSearchResults looks for them.
+        case "station": await loadStations()
+        case "talk" where !submitted.isEmpty && !submitted.contains("://"):
+            async let found: Void = loadStations(besides: true)
+            await search.search(submitted, scope: kind)
+            await found
+        default: await search.search(submitted, scope: kind)
+        }
+    }
+    /// besides: stations stand above the other results. Once those are on screen, nothing may push them down.
+    private func loadStations(besides: Bool = false) async {
+        guard !submitted.isEmpty else { return }
+        let token = generation
+        findingStations = !besides
+        do {
+            let found = try await findStations(submitted)
+            guard generation == token else { return }
+            if !besides || search.results.isEmpty { stations = found }
+        } catch {
+            guard generation == token else { return }
+            if !besides {
+                if error is CancellationError { requestedGeneration = nil } // Left the tab. Look again when it is back.
+                else { stationError = error.localizedDescription }
+            }
+        }
+        findingStations = false
     }
 }
 
@@ -58,15 +91,32 @@ struct TalkScreenView: View {
     @State private var menu: PlayerStore.ContinueEpisode?
     @State private var showsAllContinued = false
     private static let continuedShown = 3
+    private static let stationsShown = 3
 
-    private var queryHint: String { state.kind == "podcast" ? "番組名・配信元名" : "話題、番組、YouTubeリンク" }
-    private var follows: [FollowSource] { library.follows.filter { $0.kind != "artist" } }
+    private var queryHint: String {
+        switch state.kind {
+        case "podcast": return "番組名・配信元名"
+        case "station": return "局名・ジャンル"
+        case "live": return "番組、話題、YouTubeリンク"
+        default: return "番組、ラジオ局、話題"
+        }
+    }
+    private var follows: [FollowSource] {
+        library.follows.filter { source in
+            switch state.kind {
+            case "station": return source.isStation
+            case "live": return source.kind == "channel"
+            case "podcast": return ["podcast", "publisher"].contains(source.kind)
+            default: return source.kind != "artist"
+            }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !searchFocused {
                 HStack {
-                    Text("トーク").font(.largeTitle.bold())
+                    Text("ラジオ").font(.largeTitle.bold())
                     Spacer()
                     IconButton(symbol: "arrow.down.circle", label: "保存の状況", action: openDownloads)
                 }.padding(.horizontal, 20).padding(.vertical, 16)
@@ -91,14 +141,16 @@ struct TalkScreenView: View {
             }.padding(.horizontal, 20).padding(.top, searchFocused ? 8 : 0)
             if !searchFocused {
                 HStack {
-                    Text(state.kind == "podcast" ? queryHint : "ライブ配信・対談・落語・朗読など").font(.caption2).foregroundStyle(Palette.secondary)
+                    Text(["podcast", "station"].contains(state.kind) ? queryHint : "ラジオ局・ライブ・ポッドキャスト").font(.caption2).foregroundStyle(Palette.secondary)
                     Spacer()
                     TextActionButton("検索") { submit(kind: state.kind) }
                 }.padding(.horizontal, 22)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        chip("すべて", kind: "talk"); chip("ライブ", kind: "live"); chip("ポッドキャスト", kind: "podcast")
-                    }.padding(.horizontal, 20)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            chip("すべて", kind: "talk"); chip("ラジオ局", kind: "station"); chip("ライブ", kind: "live"); chip("ポッドキャスト", kind: "podcast")
+                        }.padding(.horizontal, 20)
+                    }.onChange(of: state.kind, initial: true) { _, kind in proxy.scrollTo(kind, anchor: .center) }
                 }.padding(.bottom, 12)
             }
             ScrollViewReader { proxy in
@@ -111,7 +163,19 @@ struct TalkScreenView: View {
                             browse
                         } else if state.kind == "podcast" {
                             FollowSearchResults(query: state.submitted, kind: "podcast").id(state.generation)
+                        } else if state.kind == "station" {
+                            stationResults
                         } else {
+                            if state.kind == "talk", !state.stations.isEmpty {
+                                HStack {
+                                    SectionTitle(title: "ラジオ局")
+                                    if state.stations.count > Self.stationsShown {
+                                        TextActionButton("すべて表示", font: .caption) { submit(kind: "station", remember: false) }
+                                    }
+                                }
+                                StationList(stations: Array(state.stations.prefix(Self.stationsShown)))
+                                SectionTitle(title: "動画とライブ")
+                            }
                             TalkSearchResults(search: state.search, live: state.kind == "live") { play($0) } more: { song in
                                 menu = PlayerStore.ContinueEpisode(song: song, show: song.artist)
                             }
@@ -129,8 +193,27 @@ struct TalkScreenView: View {
             }
     }
 
+    @ViewBuilder private var stationResults: some View {
+        if state.findingStations {
+            ProgressView("探しています…").tint(Palette.accent).frame(maxWidth: .infinity).padding(.vertical, 50)
+        } else if let error = state.stationError {
+            EmptyPanel(symbol: "wifi.exclamationmark", title: "読み込めませんでした", detail: error + "\n上の検索ボタンから再試行できます。")
+        } else if state.stations.isEmpty {
+            EmptyPanel(symbol: "magnifyingglass", title: "見つかりませんでした",
+                       detail: "全国放送の局は、多くがほかのアプリに放送を出していません。番組名で「ポッドキャスト」を探すと見つかることがあります。")
+        } else {
+            StationList(stations: state.stations)
+        }
+    }
+
     @ViewBuilder private var browse: some View {
         let continued = player.continuedEpisodes
+        if !follows.isEmpty {
+            SectionTitle(title: "フォロー中")
+            FollowShelf(sources: follows) { station in
+                if let song = station.broadcast { play(song) }
+            }
+        }
         if state.kind == "talk", !continued.isEmpty {
             HStack {
                 SectionTitle(title: "続きから")
@@ -144,14 +227,14 @@ struct TalkScreenView: View {
                 }
             }
         }
-        if state.kind != "live", !follows.isEmpty {
-            SectionTitle(title: "フォロー中のポッドキャスト")
-            FollowShelf(sources: follows)
-        }
         if state.kind == "podcast", follows.isEmpty {
             EmptyPanel(symbol: "dot.radiowaves.left.and.right", title: queryHint + "で探す", detail: "フォローした番組はここに並びます。")
         }
-        if state.kind != "podcast" {
+        if ["talk", "station"].contains(state.kind) {
+            SectionTitle(title: "ラジオ局", caption: "地域の局から、世界の放送まで")
+            stationCards
+        }
+        if ["talk", "live"].contains(state.kind) {
             SectionTitle(title: "ライブで聴く", caption: "いま配信中の番組へ")
             cards(TalkGenre.live, kind: "live")
         }
@@ -161,6 +244,19 @@ struct TalkScreenView: View {
         }
     }
 
+    private var stationCards: some View {
+        let groups = StationGroup.all
+        return VStack(spacing: 12) {
+            ForEach(0..<groups.count / 2, id: \.self) { row in
+                HStack(spacing: 12) { stationCard(groups, row * 2); stationCard(groups, row * 2 + 1) }
+            }
+        }
+    }
+    private func stationCard(_ groups: [StationGroup], _ index: Int) -> some View {
+        NavigationLink { StationGroupView(group: groups[index]) } label: {
+            BrowseCard(title: groups[index].title, symbol: groups[index].symbol, index: index)
+        }.buttonStyle(.plain).accessibilityLabel(groups[index].title + "の局を見る")
+    }
     private func cards(_ genres: [TalkGenre], kind: String) -> some View {
         VStack(spacing: 12) {
             ForEach(0..<genres.count / 2, id: \.self) { row in
@@ -180,7 +276,7 @@ struct TalkScreenView: View {
             Text(title).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 18).frame(minHeight: 44)
                 .background(state.kind == kind ? Palette.text : Palette.raised, in: Capsule()).contentShape(Capsule())
                 .foregroundStyle(state.kind == kind ? Color.black : Palette.text)
-        }.buttonStyle(.plain).accessibilityAddTraits(state.kind == kind ? .isSelected : [])
+        }.buttonStyle(.plain).id(kind).accessibilityAddTraits(state.kind == kind ? .isSelected : [])
     }
 
     private func submit(_ text: String? = nil, kind: String? = nil, remember: Bool = true) {
@@ -190,7 +286,7 @@ struct TalkScreenView: View {
 
     /// Search results have nothing to do with each other, so only the chosen one plays.
     private func play(_ song: Song, show: String? = nil) {
-        player.start([song], at: song, source: .podcast(show ?? song.artist))
+        player.start([song], at: song, source: .podcast(show ?? song.show?.title ?? song.artist))
     }
 }
 
@@ -200,7 +296,10 @@ private struct TalkRow: View {
     let action: () -> Void
     let more: () -> Void
     @EnvironmentObject private var player: PlayerStore
-    private var subtitle: String { song.isLive || song.duration <= 0 ? show : player.episodeLabel(song) + " · " + show }
+    private var subtitle: String {
+        if song.station != nil { return song.artist } // Its title is the name of the station already.
+        return song.isLive || song.duration <= 0 ? show : player.episodeLabel(song) + " · " + show
+    }
     var body: some View {
         SongRow(song: song, subtitle: subtitle, actionLabel: song.title + (song.isLive ? "、ライブ配信を再生" : "を再生"), action: action, more: more)
     }

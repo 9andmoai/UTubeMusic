@@ -68,6 +68,20 @@ struct ReturnToMusicButton: View {
     }
 }
 
+/// The name under the title. It opens the page where the listener can follow.
+private struct ShowButton: View {
+    let title: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title).font(.subheadline).lineLimit(1)
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+            }.foregroundStyle(Palette.secondary).contentShape(Rectangle().inset(by: -12)) // Easy to hit without moving anything.
+        }.buttonStyle(.plain).accessibilityLabel(title + "のページを開く").accessibilityIdentifier("open-show")
+    }
+}
+
 @MainActor
 struct NowPlayingView: View {
     @EnvironmentObject private var player: PlayerStore
@@ -76,6 +90,7 @@ struct NowPlayingView: View {
     @State private var showQueue = false
     @State private var showActions = false
     @State private var showLyrics = false
+    @State private var page: FollowSource?
     @StateObject private var lyrics: LyricsStore
 
     init(lyrics: LyricsStore? = nil) {
@@ -92,7 +107,7 @@ struct NowPlayingView: View {
                         VStack(spacing: 4) {
                             Text("NOW PLAYING").font(.system(size: 10, weight: .bold)).tracking(2.2)
                             Text(player.playbackSource.title).font(.caption2).lineLimit(1).foregroundStyle(Palette.secondary)
-                        }
+                        }.contentShape(Rectangle()).onTapGesture { page = show }
                         Spacer()
                         IconButton(symbol: "ellipsis", label: player.playbackSource.isPodcast ? "エピソードのメニュー" : "曲のメニュー") { showActions = true }
                     }
@@ -102,7 +117,8 @@ struct NowPlayingView: View {
                         HStack(spacing: 16) {
                             VStack(alignment: .leading, spacing: 9) {
                                 Text(song.title).font(.system(size: 25, weight: .bold)).tracking(-0.7).lineLimit(2)
-                                Text(song.artist).font(.subheadline).foregroundStyle(Palette.secondary).lineLimit(1)
+                                if let show { ShowButton(title: show.isStation ? show.detail : show.title) { page = show } }
+                                else { Text(song.artist).font(.subheadline).foregroundStyle(Palette.secondary).lineLimit(1) }
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             let favorite = library.song(song.id)?.favorite == true
                             if player.parkedMusic != nil { ReturnToMusicButton() }
@@ -118,7 +134,8 @@ struct NowPlayingView: View {
                         let talk = song.isLive || player.playbackSource.isPodcast
                         HStack(spacing: 0) {
                             if song.isLive { Spacer(minLength: 0) }
-                            if talk {
+                            if song.station != nil { EmptyView() } // A station keeps nothing to go back to.
+                            else if talk {
                                 IconButton(symbol: "gobackward.15", label: "15秒戻す", size: 24) { player.skip(-15) }
                             } else {
                                 IconButton(symbol: "shuffle", label: player.queue.shuffled ? "シャッフルをオフ" : "シャッフルをオン", color: player.queue.shuffled ? Palette.accent : Palette.secondary) { player.toggleShuffle() }
@@ -138,7 +155,8 @@ struct NowPlayingView: View {
                                 IconButton(symbol: "forward.end.fill", label: "次の曲", size: 29) { player.next() }
                                 Spacer(minLength: 0)
                             }
-                            if talk {
+                            if song.station != nil { EmptyView() }
+                            else if talk {
                                 IconButton(symbol: "goforward.30", label: "30秒進める", size: 24) { player.skip(30) }
                             } else {
                                 IconButton(symbol: player.queue.repeatMode.symbol, label: player.queue.repeatMode.label + "・切り替え", color: player.queue.repeatMode == .off ? Palette.secondary : Palette.accent) { player.toggleRepeat() }
@@ -162,9 +180,10 @@ struct NowPlayingView: View {
         }.foregroundStyle(Palette.text)
             .background(LinearGradient(colors: [Color(red: 0.27, green: 0.19, blue: 0.22), Palette.background, Palette.background], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
             .sheet(isPresented: $showQueue) { QueueView() }
+            .sheet(item: $page) { FollowPage(source: $0) }
             .sheet(isPresented: $showActions) {
                 if let song = player.current {
-                    SongActionsSheet(song: library.song(song.id) ?? song,
+                    SongActionsSheet(song: player.playbackSource.isPodcast ? song : library.song(song.id) ?? song,
                                      playFromContext: { player.play() },
                                      kind: player.playbackSource.isPodcast ? .podcast : .music)
                 }
@@ -173,11 +192,13 @@ struct NowPlayingView: View {
             .fullScreenCover(isPresented: $showLyrics) { LyricsView(lyrics: lyrics) }
             .appFeedback()
     }
+    /// The podcast, channel or station that plays. Music has no such page.
+    private var show: FollowSource? { player.playbackSource.isPodcast ? player.current?.show : nil }
     private func status(_ song: Song) -> String {
         if library.isAvailable(song) { return "オフラインで再生" }
         if player.resolvingOnline { return "再生を準備中…" }
         if player.buffering { return "通信待ち…" }
-        if song.isLive { return "ライブ配信" }
+        if song.isLive { return song.station == nil ? "ライブ配信" : "ラジオ放送" }
         return player.alternateAudioID != nil ? "公式音源版で再生" : "オンラインで再生"
     }
 }

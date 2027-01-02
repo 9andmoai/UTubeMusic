@@ -1,0 +1,77 @@
+[
+ {
+  "id": "news",
+  "title": "ニュース",
+  "symbol": "newspaper.fill",
+  "stations": [
+   {"id": "a6d3e86c-0d17-4dd5-a587-5b30f31fd837", "kind": "station", "title": "NHK WORLD RADIO", "subtitle": "日本", "thumbnail": "https://www3.nhk.or.jp/nhkworld/common/site_images/nw_webapp.ico", "stream": "https://nhkworld-radio.nhkworld.jp/hls/live/nhkworld-radio-media2/index.m3u8"},
+   {"id": "598c4d0e-6b06-43fb-bff4-717c591213a9", "kind": "station", "title": "BBC World Service", "subtitle": "イギリス・英語", "thumbnail": "https://sounds.files.bbci.co.uk/3.12.0/networks/bbc_world_service/blocks-colour_600x600.png", "stream": "https://stream.live.vc.bbcmedia.co.uk/bbc_world_service"},
+   {"id": "7c4653df-6d49-466f-896f-db2de5a19608", "kind": "station", "title": "CNA938", "subtitle": "シンガポール・英語", "thumbnail": "https://www16.mediacorp.sg/melisten/radiostation-logos/cna-938.png", "stream": "https://playerservices.streamtheworld.com/api/livestream-redirect/938NOW_PREM.aac"},
+   {"id": "20a4b05b-aca0-43f9-82ca-32787f0efd8a", "kind": "station", "title": "ABC NewsRadio", "subtitle": "オーストラリア・英語", "thumbnail": "https://live-production.wcms.abc-cdn.net.au/21b0d1767efbf09b96ab726650be17f3?impolicy=wcms_crop_resize&cropH=3000&cropW=3000&xPos=0&yPos=0&width=600&height=600", "stream": "https://streaming.abc-cdn.net.au/audio/hls/newsradio.m3u8"},
+   {"id": "17029b0f-dfd8-4113-86fc-98aa3cf149cd", "kind": "station", "title": "RNZ National", "subtitle": "ニュージーランド・英語", "thumbnail": "https://images.ctfassets.net/r65x6q43xsmv/7w5sSsIiAnSj2Wriu8yFfJ/417f5186b8c6b41eed84264b009f63e6/RNZ-National-1x1.png?w=600&fm=jpg&q=85", "stream": "https://radionz.streamguys1.com/national/national/playlist.m3u8"},
+   {"id": "8e32c763-b926-4e57-9b8f-d60f1c5b48e3", "kind": "station", "title": "LBC News", "subtitle": "イギリス・英語", "thumbnail": "https://www.globalplayer.com/assets/track-placeholders/lbcnews.png", "stream": "https://media-ssl.musicradio.com/LBCNewsUK"},
+   {"id": "f510f28f-ee9f-4462-858b-bcf10f1f734f", "kind": "station", "title": "Monocle Radio", "subtitle": "イギリス・英語", "thumbnail": "https://monocle.com/wp-content/uploads/2025/01/monocle_logo_radio_large_final-6426fda5b7c82.jpg", "stream": "https://playerservices.streamtheworld.com/api/livestream-redirect/MONOCLE_24.mp3"},
+   {"id": "56032d64-d678-49e0-bb2b-457a96317dd9", "kind": "station", "title": "KQED", "subtitle": "アメリカ・英語", "thumbnail": "https://asset.brandfetch.io/idQPhN-lSw/idojwfAi5K.png", "stream": "https://hls.kqed.org/hls/kqed_app/playlist.m3u8"},
+   {"id": "1c3e8be2-5b14-4933-bad3-87cbc227cba4", "kind": "station", "title": "Deutschlandfunk", "subtitle": "ドイツ・ドイツ語", "thumbnail": "https://www.deutschlandfunk.de/static/img/deutschlandfunk/icons/apple-touch-icon-128x128.png", "stream": "https://st01.sslstream.dlf.de/dlf/01/128/mp3/stream.mp3"}
+  ]
+ },
+ {
+  "id": "local",
+  "title": "地域のラジオ",
+  "symbol": "mappin.and.ellipse",
+  "stations": [
+   {"id": "4f25d807-32ad-4074-a6f5-92a81b6f1cd3", "kind": "station", "title": "エフエム世田谷", "subtitle": "東京・世田谷", "thumbnail": "https://fmsetagaya.com/wp/wp-content/uploads/2019/01/cropped-icon512.gif", "stream": "https://fmsetagaya834.out.airtime.pro/fmsetagaya834_c"},
+   {"id": "7c45b105-866d-4f91-9214-1ac8741212f7", "kind": "station", "title": "湘南ビーチFM", "subtitle": "神奈川・逗子と葉山", "thumbnail": "https://www.celsoazevedo.com/files/2026/shonan-beach-fm.png", "stream": "https://shonanbeachfm.out.airtime.pro/shonanbeachfm_c"},
+   {"id": "0fd7abf3-e2c7-48c5-bb93-ab868fb3edb4", "kind": "station", "title": "ラジオ葉山", "subtitle": "神奈川・葉山", "thumbnail": "https://static.mytuner.mobi/media/tvos_radios/3gzybhgwj45v.png", "stream": "https://server10.reliastream.com/proxy/radiohayama"},
+   {"id": "5773ff95-0228-44c7-bb86-634af5dd8691", "kind": "station", "title": "Sapporo City FM", "subtitle": "北海道・札幌", "thumbnail": "https://www.celsoazevedo.com/files/2026/sapporo-city-fm.png", "stream": "https://live.minano-radio.com/scfm"},
+   {"id": "e06ae684-fbb4-43d0-ad17-4b9870703e6b", "kind": "station", "title": "FMわぃわぃ", "subtitle": "兵庫・神戸長田", "thumbnail": "https://tcc117.jp/fmyy/wp-content/uploads/2017/02/cropped-yyfavicon-192x192.png", "stream": "https://tcc117.jp/fmyy/asx/simulbroadcast.mp3"},
+   {"id": "a9034ee4-f44a-4d55-b2bc-18b854434fa7", "kind": "station", "title": "RadiCro", "subtitle": "関西", "thumbnail": "https://www.radicro.com/images/radicro.png", "stream": "https://radicrojapan.out.airtime.pro/radicrojapan_a"},
+   {"id": "149b595b-9490-4cf9-9e25-8bc46806d75a", "kind": "station", "title": "SOUND UP STATION NFRS", "subtitle": "大阪", "thumbnail": "https://static.wixstatic.com/media/1173e1_f007caeef2d94fb0bf49c6def3226b8f%7Emv2.jpg/v1/fill/w_192%2Ch_192%2Clg_1%2Cusm_0.66_1.00_0.01/1173e1_f007caeef2d94fb0bf49c6def3226b8f%7Emv2.jpg", "stream": "https://securestreams.autopo.st:2592/stream"},
+   {"id": "b2805728-e405-406a-882a-021e76972b53", "kind": "station", "title": "Radio Shiga", "subtitle": "滋賀", "thumbnail": "https://cdn.radoxo.com/images/japan/radio-shiga.webp", "stream": "https://sv10.hdradios.net:21920/stream"},
+   {"id": "7d54c500-ff69-44d2-9b36-b47f2d3311ef", "kind": "station", "title": "Good-AIR!", "subtitle": "熊本", "thumbnail": "https://good-air.com/wp-content/uploads/2025/06/cropped-F0A0931E-FADE-4773-8B71-5BA0E3EA1828.png", "stream": "https://streamer.radio.co/sdf24a3527/listen"},
+   {"id": "3f62ddd7-7d13-4532-9014-71895d317179", "kind": "station", "title": "人吉・球磨ラジヲ", "subtitle": "熊本・人吉", "thumbnail": "https://good-air.com/wp-content/uploads/2026/12/%E4%BA%BA%E5%90%89%E3%83%BB%E7%90%83%E7%A3%A8%E3%81%AE%E9%83%B7%E5%9C%9F%E3%82%81%E3%81%90%E3%82%8A-600x600.png", "stream": "https://a4.asurahosting.com:6720/radio.mp3"},
+   {"id": "d555423a-919c-42fe-99b6-17e9f882f1b3", "kind": "station", "title": "GO-OZU RADIO", "subtitle": "熊本・大津", "thumbnail": "https://good-air.com/wp-content/uploads/2026/03/GOOZU-RADIO-600x600.png", "stream": "https://a11.asurahosting.com:9280/radio.mp3"},
+   {"id": "484cd5b8-d0d3-47cb-88e9-de96f723082e", "kind": "station", "title": "ヤツシロラジヲ", "subtitle": "熊本・八代", "thumbnail": "https://good-air.com/wp-content/uploads/2025/06/cropped-F0A0931E-FADE-4773-8B71-5BA0E3EA1828.png", "stream": "https://a13.asurahosting.com/listen/yatsushiro_radio/radio.mp3"}
+  ]
+ },
+ {
+  "id": "music",
+  "title": "音楽の専門局",
+  "symbol": "music.quarternote.3",
+  "stations": [
+   {"id": "90cbb60b-5a04-4e3a-aa30-5dc9307070e7", "kind": "station", "title": "BOX Japan City Pop", "subtitle": "シティポップ", "thumbnail": "https://boxradio.net/boxradio.jpg", "stream": "https://play.streamafrica.net/japancitypop"},
+   {"id": "84551b58-cc37-4ec2-8712-b29002804be9", "kind": "station", "title": "J-Pop Powerplay", "subtitle": "J-POP", "thumbnail": "https://cdn-radiotime-logos.tunein.com/s260995g.png", "stream": "https://kathy.torontocast.com:3560/;"},
+   {"id": "f72771a3-cf3a-4cc5-af91-2493ca31c54d", "kind": "station", "title": "J-Pop Sakura 懐かしい", "subtitle": "なつかしのJ-POP", "thumbnail": "https://moremalc.com/natsukashii.jpeg", "stream": "https://quincy.torontocast.com:2070/stream.mp3"},
+   {"id": "090ec5aa-54d0-4410-8442-82c5236c57b8", "kind": "station", "title": "J1 HITS", "subtitle": "J-POP", "thumbnail": "https://mmo.aiircdn.com/387/5e763a347e800.png", "stream": "https://jenny.torontocast.com:2000/stream/J1HITS"},
+   {"id": "ee614813-177f-4b83-ae6a-5e5b22d440d1", "kind": "station", "title": "アシヤ・ラヂヲ", "subtitle": "ジャズ・ボサノヴァ", "thumbnail": "https://static.wixstatic.com/media/da9e0b_7c54de8c1f934d67bdab3cec46be5c3e~mv2.png/v1/fill/w_1070,h_1080,al_c/da9e0b_7c54de8c1f934d67bdab3cec46be5c3e~mv2.png", "stream": "https://s3.radio.co/sc8d895604/listen"},
+   {"id": "6d65e3d2-156e-4697-b3d0-401153e38446", "kind": "station", "title": "ノンストップ カシオペア", "subtitle": "フュージョン", "thumbnail": "https://nonstopcasiopea.com/gallery/nonstopcasiopealogoalp-ts1652015511.png", "stream": "https://nonstopcasiopea.radioca.st/;"},
+   {"id": "baa56155-7308-4085-bcf6-174e5bb22494", "kind": "station", "title": "Radi.fm クラシック Nippon", "subtitle": "クラシック", "thumbnail": "https://www.xpand.website/assets/images/Radifm_0600.png", "stream": "https://live.radi.fm/stream/ja.aac"},
+   {"id": "cef2fb88-40f2-4d3a-830e-41db64b79f80", "kind": "station", "title": "Japanimradio", "subtitle": "アニメ・ゲーム", "thumbnail": "https://studio.create.radio/station/s16e1141774/icon", "stream": "https://streams.create.radio/s16e1141774/listen"},
+   {"id": "e5a8c394-aa9e-4350-8d6c-50cf67141588", "kind": "station", "title": "Vocaloid Radio", "subtitle": "ボーカロイド", "thumbnail": "https://vocaloidradio.com/wp-content/uploads/2026/09/cropped-favorite_small-192x192.png", "stream": "https://stream.zeno.fm/0qmy834zm7zuv"},
+   {"id": "248a7684-7e28-4912-9812-efefc2bba2e1", "kind": "station", "title": "Gensokyo Radio", "subtitle": "東方Project", "thumbnail": "https://gensokyoradio.net/images/gr8_logo.png", "stream": "https://stream.gensokyoradio.net/3"},
+   {"id": "0d926201-13b3-4e14-9348-68b7666be53d", "kind": "station", "title": "R/a/dio", "subtitle": "アニメ", "thumbnail": "https://r-a-d.io/assets/images/logo_image_small.png", "stream": "https://relay0.r-a-d.io/main.mp3"},
+   {"id": "4468b58f-7e19-417c-bb46-1fc58bd87f51", "kind": "station", "title": "The Maestro Radio Japan", "subtitle": "J-POP・シティポップ", "thumbnail": "https://themaestroradio.com/maestro-radio-logo.png", "stream": "https://radio.themaestroradio.com/listen/maestro_japan/radio.mp3"},
+   {"id": "1ffcdc65-c25d-44af-820f-92599bd35466", "kind": "station", "title": "Knob Bear FM", "subtitle": "アンビエント", "thumbnail": "https://raw.githubusercontent.com/knobbearfm/knobbearfm_assets/e2cfad6333d6d40123b6b267a63a16f60ae8b7a2/knob%20bear.png", "stream": "https://fm.knobbear.com/listen/knobbear.fm/radio.mp3"}
+  ]
+ },
+ {
+  "id": "world",
+  "title": "世界の放送",
+  "symbol": "globe.asia.australia.fill",
+  "stations": [
+   {"id": "dd02972f-8d91-449d-8d64-bd636a4a9ed0", "kind": "station", "title": "KEXP", "subtitle": "アメリカ・音楽", "thumbnail": "https://kexp.org/static/assets/img/KEXP_ios_safari_152px.png", "stream": "https://kexp.streamguys1.com/kexp160.aac"},
+   {"id": "7b6aca3d-dfa3-47dd-9f57-820b04c3f339", "kind": "station", "title": "FIP", "subtitle": "フランス・音楽", "thumbnail": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/16/FIP_logo_2021.svg/500px-FIP_logo_2021.svg.png", "stream": "https://stream.radiofrance.fr/fip/fip.m3u8"},
+   {"id": "c4b9884e-cf60-47f2-8643-18ff26cd54fd", "kind": "station", "title": "Radio Paradise", "subtitle": "アメリカ・ロックほか", "thumbnail": "https://vsh-smedia.radioparadise.com/uploads/RP_Logo_Flat_HCR_Green_1_18a033c355.png", "stream": "https://stream.radioparadise.com/aac-320"},
+   {"id": "a3dbc189-d23e-4308-803f-5aad26432b8c", "kind": "station", "title": "NTS Radio", "subtitle": "イギリス・音楽", "thumbnail": "https://www.nts.live/apple-touch-icon.png", "stream": "https://stream-relay-geo.ntslive.net/stream"},
+   {"id": "960cf833-0601-11e8-ae97-52543be04c81", "kind": "station", "title": "SomaFM Groove Salad", "subtitle": "アメリカ・チルアウト", "thumbnail": "https://somafm.com/img3/groovesalad-400.jpg", "stream": "https://ice6.somafm.com/groovesalad-128-mp3"},
+   {"id": "766a0b33-3936-458b-ab92-db8500dccaf9", "kind": "station", "title": "Radio Swiss Jazz", "subtitle": "スイス・ジャズ", "thumbnail": "https://www.radioswissjazz.ch/social-media/rsj-web.png", "stream": "https://stream.srg-ssr.ch/srgssr/rsj/aac/192"},
+   {"id": "c60cb1ef-b88f-4bbc-a24b-e911a534259f", "kind": "station", "title": "Jazz24", "subtitle": "アメリカ・ジャズ", "thumbnail": "https://www.jazz24.org/apple-touch-icon.png", "stream": "https://knkx-live-a.edge.audiocdn.com/6285_128k"},
+   {"id": "8e026737-4219-4681-aba8-77db205024da", "kind": "station", "title": "Radio Swiss Classic", "subtitle": "スイス・クラシック", "thumbnail": "https://www.radioswissclassic.ch/social-media/rsc-web.png", "stream": "https://stream.srg-ssr.ch/srgssr/rsc_de/aac/192"},
+   {"id": "32da2113-229c-11e9-a80b-52543be04c81", "kind": "station", "title": "Classic FM", "subtitle": "イギリス・クラシック", "thumbnail": "https://www.classicfm.com/assets_v4r/classic/img/favicon-196x196.png", "stream": "https://media-ssl.musicradio.com/ClassicFM"},
+   {"id": "f4b99261-de24-4719-9126-19d31c3afc68", "kind": "station", "title": "WQXR", "subtitle": "アメリカ・クラシック", "thumbnail": "https://media.wnyc.org/i/500/500/c/80/1/wqxr_1_1.png", "stream": "https://stream.wqxr.org/wqxr-web"},
+   {"id": "2a4b836f-5744-4005-8ba3-147d05057d86", "kind": "station", "title": "BBC Radio 3 Unwind", "subtitle": "イギリス・クラシック", "thumbnail": "https://sounds.files.bbci.co.uk/3.12.0/networks/bbc_radio_three_unwind/blocks-colour_600x600.png", "stream": "https://as-hls-ww-live.akamaized.net/pool_30624046/live/ww/bbc_radio_three_unwind/bbc_radio_three_unwind.isml/bbc_radio_three_unwind-audio%3d320000.norewind.m3u8"},
+   {"id": "ac676dcb-934d-44c1-ad0d-f06d0222208a", "kind": "station", "title": "Radio Swiss Pop", "subtitle": "スイス・ポップス", "thumbnail": "https://www.radioswisspop.ch/social-media/rsp-web.png", "stream": "https://stream.srg-ssr.ch/srgssr/rsp/aac/192"},
+   {"id": "9f5d0645-ae1e-4e9f-9b2f-91fa63d5b1fa", "kind": "station", "title": "talkSPORT", "subtitle": "イギリス・スポーツ", "thumbnail": "https://talksport.com/wp-content/uploads/2026/03/talkSPORT-Favicon.png?strip=all&w=192", "stream": "https://radio.talksport.com/stream"}
+  ]
+ }
+]

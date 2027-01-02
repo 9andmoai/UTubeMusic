@@ -300,8 +300,9 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func updatePodcastCover(_ cover: String, id: String) {
-        guard let index = follows.firstIndex(where: { $0.id == id && $0.kind == "podcast" && $0.thumbnail != cover }) else { return }
+    /// Keeps the real picture of a followed podcast or channel once it is known.
+    func updateFollowCover(_ cover: String, id: String) {
+        guard let index = follows.firstIndex(where: { $0.id == id && $0.kind != "artist" && $0.thumbnail != cover }) else { return }
         try? commit { follows[index].thumbnail = cover }
     }
 

@@ -71,7 +71,7 @@ struct RootView: View {
         HomeScreenView(openSearch: { runSearch($0) }, openDownloads: { showDownloads = true }, openSettings: { showSettings = true }, catalog: homeCatalog)
     }
     private var searchScreen: some View {
-        SearchScreenView(initialQuery: query, initialKind: initialSearchKind, token: searchToken, openDownloads: { showDownloads = true }, state: searchState)
+        SearchScreenView(initialQuery: query, initialKind: initialSearchKind, token: searchToken, openDownloads: { showDownloads = true }, searchRadio: { runRadioSearch($0) }, state: searchState)
     }
     private var bottomBar: some View {
         VStack(spacing: 0) {
@@ -106,7 +106,7 @@ struct RootView: View {
                 tabButton(0, title: "ホーム", icon: "house", selected: "house.fill")
                 tabButton(1, title: "検索", icon: "magnifyingglass", selected: "magnifyingglass")
                 tabButton(2, title: "ライブラリ", icon: "square.stack", selected: "square.stack.fill")
-                tabButton(3, title: "トーク", icon: "radio", selected: "radio.fill")
+                tabButton(3, title: "ラジオ", icon: "radio", selected: "radio.fill")
             }.padding(.top, 6).padding(.bottom, 2)
         }.foregroundStyle(Palette.text).background(Palette.background).accessibilityIdentifier("bottom-player-bar")
     }
@@ -117,6 +117,10 @@ struct RootView: View {
                 Text(title).font(.system(size: 10, weight: .semibold))
             }.foregroundStyle(tab == index ? Palette.text : Palette.secondary).frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(tab == index ? .isSelected : [])
+    }
+    private func runRadioSearch(_ value: String) {
+        talkState.submit(value, kind: "talk")
+        tab = 3
     }
     private func runSearch(_ value: String, kind: String = "songs") {
         query = value
